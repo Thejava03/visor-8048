@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Visor 8048</title>
+<title>Visor de fotos</title>
 <style>
   :root { --fondo:#11151c; --panel:#1b222d; --borde:#2c3644; --texto:#e8ecf1; --suave:#9aa6b5; --acento:#d9653b; --ok:#5fcf86; --err:#ff6b6b; }
   * { box-sizing:border-box; }
@@ -31,23 +31,38 @@
   select { width:100%; padding:10px; border-radius:10px; background:var(--borde); color:var(--texto); border:0; font-size:16px; }
   #aviso { display:none; background:#3a2418; border:1px solid var(--acento); }
   input[type=file] { display:none; }
+  input.texto { width:100%; padding:11px; border-radius:10px; border:0; background:var(--borde); color:var(--texto); font-size:16px; }
+  .casilla { align-items:center; } .casilla input { width:22px; height:22px; accent-color:var(--acento); }
 </style>
 </head>
 <body>
-  <h1>Visor 8048</h1>
-  <p class="sub">Envía fotos por Bluetooth a la pantalla ESP32-8048S043.</p>
+  <h1 id="titulo">Visor de fotos</h1>
+  <p class="sub" id="subtitulo">Envía fotos a tu visor por Bluetooth.</p>
 
   <div class="tarjeta" id="aviso">
-    Este navegador no tiene Web Bluetooth. En iPhone abre esta página con la app gratuita
-    <b>Bluefy</b> (App Store). En Android/PC usa Chrome.
+    <b>Este navegador no puede usar Bluetooth.</b><br>
+    La forma más fácil: conecta el visor a tu WiFi (en la pantalla, mantén el dedo pulsado →
+    Ajustes → WiFi) y escanea con la cámara el código que aparece. Se abrirá su página en Safari.<br>
+    Por Bluetooth, en iPhone hace falta la app Bluefy; en Android o PC, Chrome.
   </div>
 
   <div class="tarjeta">
-    <div class="fila">
+    <div class="fila" id="filaBle">
       <button class="principal" id="btnConectar">Conectar</button>
       <button id="btnDesconectar" disabled>Desconectar</button>
     </div>
+    <div id="filaCodigo" hidden>
+      <div class="etiqueta"><span>Código de acceso (en la pantalla: Ajustes → WiFi)</span></div>
+      <div class="fila"><input id="codigo" inputmode="numeric" maxlength="6" placeholder="123456" class="texto">
+        <button class="principal" id="btnCodigo" style="flex:0 0 auto">Entrar</button></div>
+    </div>
     <div id="estado">Sin conectar</div>
+    <p class="pista" id="pistaBle">La primera vez, el iPhone te pedirá un código: es el que sale en la pantalla.</p>
+  </div>
+
+  <div class="tarjeta">
+    <div class="etiqueta"><span>Tu nombre (sale en la pantalla con cada foto)</span></div>
+    <input id="remitente" maxlength="30" placeholder="Por ejemplo, María" class="texto" autocomplete="given-name">
   </div>
 
   <div class="tarjeta">
@@ -63,7 +78,7 @@
     <canvas id="lienzo" width="800" height="480"></canvas>
     <div class="pista">Pellizca para acercar o alejar · arrastra para mover · doble toque para centrar</div>
     <label class="etiqueta" style="align-items:center">
-      <span>Alta resolución (1600×960, para hacer zoom en la pantalla; tarda más)</span>
+      <span id="txtHd">Alta resolución (1600×960, para hacer zoom en la pantalla; tarda más)</span>
       <input type="checkbox" id="hd" checked style="width:22px;height:22px;accent-color:var(--acento)">
     </label>
     <div class="etiqueta"><span>Calidad JPEG</span><span id="valCalidad">85 %</span></div>
@@ -84,6 +99,16 @@
     </select>
     <div class="etiqueta"><span>Brillo</span><span id="valBrillo"></span></div>
     <input type="range" id="brillo" min="5" max="255" value="255" disabled>
+    <label class="etiqueta casilla"><span>Orden aleatorio en el pase</span><input type="checkbox" id="aleatorio" class="nav" disabled></label>
+    <label class="etiqueta casilla"><span>Reloj en la pantalla</span><input type="checkbox" id="reloj" class="nav" disabled></label>
+    <div class="etiqueta"><span>Apagar de noche</span></div>
+    <select id="noche" class="nav" disabled>
+      <option value="-1 7">Nunca</option><option value="22 7">De 22 a 7 h</option><option value="23 7">De 23 a 7 h</option>
+      <option value="0 7">De 0 a 7 h</option><option value="23 8">De 23 a 8 h</option><option value="0 8">De 0 a 8 h</option>
+    </select>
+    <div class="etiqueta"><span>Nombre del visor</span></div>
+    <div class="fila"><input id="nombreVisor" maxlength="20" class="texto nav" disabled>
+      <button id="btnNombre" class="nav" style="flex:0 0 auto" disabled>Guardar</button></div>
     <div class="fila" style="margin-top:12px">
       <button data-orden="BORRAR" class="nav" disabled>Borrar la actual</button>
       <button data-orden="BORRARTODO" class="nav" disabled>Borrar todas</button>
@@ -99,10 +124,44 @@ const W = 800, H = 480;
 const $ = s => document.querySelector(s);
 const estado = $('#estado'), lienzo = $('#lienzo'), ctx = lienzo.getContext('2d');
 let dispositivo = null, chControl = null, chDatos = null;
-let info = { actual:0, total:0, libre:0, mtu:0, cap:512, pase:0, brillo:255 };
-let imagen = null, modo = 'rellenar', giro = 0, enviando = false;
+let info = { actual:0, total:0, libre:0, mtu:0, cap:1024, pase:0, brillo:255 };
+let imagen = null, modo = 'rellenar', giro = 0, enviando = false, conectado = false;
 
-if (!navigator.bluetooth) $('#aviso').style.display = 'block';
+// Servida por la propia placa (http://visor-xxxx.local) = por WiFi; si no (GitHub Pages) = Bluetooth
+const MODO_WIFI = location.protocol === 'http:';
+let codigo = new URLSearchParams(location.search).get('c') || localStorage.getItem('codigoVisor') || '';
+$('#remitente').value = localStorage.getItem('remitente') || '';
+$('#remitente').onchange = e => localStorage.setItem('remitente', e.target.value.trim());
+
+if (MODO_WIFI) {
+  $('#subtitulo').textContent = 'Envía fotos a tu visor por WiFi.';
+  $('#filaBle').hidden = true; $('#pistaBle').hidden = true;
+  $('#txtHd').textContent = 'Alta resolución (1600×960, para hacer zoom en la pantalla)';
+} else if (!navigator.bluetooth) {
+  $('#aviso').style.display = 'block';
+}
+
+// Zonas horarias POSIX de las IANA más comunes (igual que el portal de la placa)
+const ZONAS = {'Europe/Madrid':'CET-1CEST,M3.5.0,M10.5.0/3','Atlantic/Canary':'WET0WEST,M3.5.0/1,M10.5.0',
+  'Europe/London':'GMT0BST,M3.5.0/1,M10.5.0','Europe/Lisbon':'WET0WEST,M3.5.0/1,M10.5.0',
+  'America/Mexico_City':'CST6','America/Bogota':'<-05>5','America/Lima':'<-05>5','America/Guayaquil':'<-05>5',
+  'America/Caracas':'<-04>4','America/Santiago':'<-04>4<-03>,M9.1.6/24,M4.1.6/24',
+  'America/Argentina/Buenos_Aires':'<-03>3','America/Montevideo':'<-03>3','America/Asuncion':'<-03>3',
+  'America/La_Paz':'<-04>4','America/Guatemala':'CST6','America/Costa_Rica':'CST6','America/Panama':'EST5',
+  'America/Santo_Domingo':'AST4','America/Puerto_Rico':'AST4','America/New_York':'EST5EDT,M3.2.0,M11.1.0',
+  'America/Chicago':'CST6CDT,M3.2.0,M11.1.0','America/Denver':'MST7MDT,M3.2.0,M11.1.0',
+  'America/Los_Angeles':'PST8PDT,M3.2.0,M11.1.0'};
+function zonaPosix() {
+  const n = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (ZONAS[n]) return ZONAS[n];
+  const o = -new Date().getTimezoneOffset(), a = Math.abs(o);
+  return 'XXX' + (o >= 0 ? '-' : '+') + Math.floor(a / 60) + ':' + String(a % 60).padStart(2, '0');
+}
+// Pone en hora el visor (sin WiFi no tiene otra forma de saberla)
+async function ponerEnHora() {
+  await orden('ZONA ' + zonaPosix());
+  await orden('HORA ' + Math.floor(Date.now() / 1000));
+}
 
 function ponerEstado(txt, tipo = '') { estado.textContent = txt; estado.className = tipo; }
 
@@ -122,13 +181,47 @@ function esperarRespuesta(ms = 15000) {
 }
 const escribirConResp = (ch, v) => ch.writeValueWithResponse ? ch.writeValueWithResponse(v) : ch.writeValue(v);
 async function orden(txt, ms) {
+  if (MODO_WIFI) return ordenWifi(txt);
   const r = esperarRespuesta(ms);
   await escribirConResp(chControl, new TextEncoder().encode(txt));
   return r;
 }
+async function ordenWifi(txt) {
+  const r = await fetch('/api/orden?c=' + encodeURIComponent(codigo), { method: 'POST', body: txt });
+  const t = await r.text();
+  if (r.status === 401) { pedirCodigo('Código incorrecto'); throw new Error('Código de acceso incorrecto'); }
+  if (t.startsWith('INFO ')) leerInfo(t);
+  return t;
+}
+function pedirCodigo(motivo) {
+  activar(false);
+  $('#filaCodigo').hidden = false;
+  ponerEstado(motivo, 'err');
+}
+async function entrarWifi() {
+  try {
+    ponerEstado('Conectando...');
+    await orden('INFO');
+    localStorage.setItem('codigoVisor', codigo);
+    $('#filaCodigo').hidden = true;
+    activar(true);
+    await ponerEnHora();
+  } catch (e) {
+    if (!$('#filaCodigo').hidden) return;
+    ponerEstado('No se encuentra el visor en esta WiFi', 'err');
+  }
+}
 function leerInfo(txt) {
-  const p = txt.split(' ').slice(1).map(Number);
+  const partes = txt.split(' ');
+  const p = partes.slice(1, 13).map(Number);
   info = { actual:p[0], total:p[1], libre:p[2], mtu:p[3], cap:p[4], pase:p[5], brillo:p[6] };
+  $('#aleatorio').checked = !!p[7];
+  $('#reloj').checked = !!p[8];
+  const noche = p[9] + ' ' + p[10];
+  $('#noche').value = [...$('#noche').options].some(o => o.value === noche) ? noche : '-1 7';
+  const nombre = partes.slice(13).join(' ');
+  if (document.activeElement !== $('#nombreVisor')) $('#nombreVisor').value = nombre;
+  if (nombre) $('#titulo').textContent = nombre;
   $('#pase').value = String(info.pase);
   if (![...$('#pase').options].some(o => o.value === String(info.pase))) $('#pase').value = '0';
   $('#brillo').value = info.brillo;
@@ -148,9 +241,11 @@ async function conectar() {
     chDatos = await svc.getCharacteristic(DATOS);
     await chControl.startNotifications();
     chControl.addEventListener('characteristicvaluechanged', alRecibir);
-    activar(true);
     await new Promise(r => setTimeout(r, 300));  // deja que se negocie el MTU
-    await orden('INFO');
+    ponerEstado('Si el iPhone lo pide, escribe el código que sale en la pantalla');
+    await orden('INFO', 60000);  // la primera escritura dispara el emparejamiento
+    activar(true);
+    await ponerEnHora();
   } catch (e) {
     ponerEstado(e.message || String(e), 'err');
   }
@@ -161,9 +256,11 @@ function alDesconectar() {
   ponerEstado('Desconectado', 'err');
 }
 function activar(si) {
+  conectado = si;
   $('#btnConectar').disabled = si;
   $('#btnDesconectar').disabled = !si;
   document.querySelectorAll('.nav, #pase, #brillo').forEach(b => b.disabled = !si);
+  if (MODO_WIFI) $('#btnDesconectar').disabled = true;
   $('#btnEnviar').disabled = !(si && imagen);
 }
 
@@ -175,7 +272,7 @@ async function cargarArchivo(f) {
   await img.decode();  // iOS ya aplica la orientación EXIF y abre HEIC
   imagen = img; giro = 0;
   reencuadrar();
-  $('#btnEnviar').disabled = !chDatos;
+  $('#btnEnviar').disabled = !conectado;
 }
 // Pinta el encuadre en el contexto c a k veces la resolución de la pantalla (k = 2: HD)
 function dibujar(c = ctx, k = 1) {
@@ -287,13 +384,22 @@ async function enviar() {
     let q = $('#calidad').value / 100, jpeg = await aJpeg(q);
     while (jpeg.length > info.cap * 1024 && q > 0.4) { q -= 0.1; jpeg = await aJpeg(q); }
     if (jpeg.length > info.cap * 1024) throw new Error('La imagen es demasiado grande');
+    const de = $('#remitente').value.trim().slice(0, 30);
+    const t0 = performance.now();
+    if (MODO_WIFI) {
+      const r = await subirWifi(jpeg, de, prog);
+      if (!r.startsWith('OK')) throw new Error(textoError(r));
+      ponerEstado(`Enviada (${Math.round(jpeg.length / 1024)} KB en ${((performance.now() - t0) / 1000).toFixed(1)} s)`, 'ok');
+      setTimeout(() => orden('INFO').catch(() => {}), 200);
+      return;
+    }
+    if (de) await orden('DE ' + de);
 
     // Trozo = MTU - 3 (cabecera ATT) - 4 (offset). iOS suele dar MTU 185 o más.
     const trozo = Math.max(16, Math.min(info.mtu > 23 ? info.mtu - 3 : 185 - 3, 512) - 4);
     const r = await orden('INI ' + jpeg.length);
     if (r !== 'OK INI') throw new Error('La pantalla rechazó el envío: ' + r);
 
-    const t0 = performance.now();
     let desde = 0, intentos = 0;
     while (true) {
       await enviarDesde(jpeg, desde, trozo, prog);
@@ -305,14 +411,32 @@ async function enviar() {
         setTimeout(() => orden('INFO').catch(() => {}), 200);
         break;
       }
-      throw new Error({ 'ERR CRC':'Datos corruptos, prueba otra vez', 'ERR JPEG':'La pantalla no pudo leer el JPEG' }[fin] || fin);
+      throw new Error(textoError(fin));
     }
   } catch (e) {
     ponerEstado(e.message || String(e), 'err');
   } finally {
     enviando = false; prog.hidden = true;
-    $('#btnEnviar').disabled = !(chDatos && imagen);
+    $('#btnEnviar').disabled = !(conectado && imagen);
   }
+}
+function textoError(r) {
+  return { 'ERR CRC': 'La foto llegó dañada, prueba otra vez', 'ERR JPEG': 'El visor no pudo abrir la foto',
+           'ERR TAM': 'La foto es demasiado grande', 'ERR OCUPADO': 'El visor está recibiendo otra foto, espera un momento',
+           'ERR CODIGO': 'Código de acceso incorrecto', 'DESCONECTADO': 'Se perdió la conexión' }[r] || r;
+}
+function subirWifi(jpeg, de, prog) {
+  return new Promise((ok, mal) => {
+    const fd = new FormData();
+    fd.append('foto', new Blob([jpeg], { type: 'image/jpeg' }), 'foto.jpg');
+    const x = new XMLHttpRequest();
+    x.open('POST', '/api/foto?c=' + encodeURIComponent(codigo) + '&de=' + encodeURIComponent(de));
+    x.upload.onprogress = e => { if (e.lengthComputable) { prog.value = e.loaded / e.total; ponerEstado(`Enviando... ${Math.round(prog.value * 100)} %`); } };
+    x.onload = () => ok(x.responseText);
+    x.onerror = () => mal(new Error('Se perdió la conexión con el visor'));
+    x.timeout = 60000; x.ontimeout = () => mal(new Error('El visor no responde'));
+    x.send(fd);
+  });
 }
 async function enviarDesde(jpeg, desde, trozo, prog) {
   const sinResp = !!chDatos.writeValueWithoutResponse;
@@ -352,7 +476,17 @@ $('#brillo').oninput = e => {
   $('#valBrillo').textContent = Math.round(e.target.value / 2.55) + ' %';
   clearTimeout(tBrillo); tBrillo = setTimeout(() => orden('BRILLO ' + e.target.value).catch(() => {}), 150);
 };
+$('#aleatorio').onchange = e => orden('ALEATORIO ' + (e.target.checked ? 1 : 0)).catch(() => {});
+$('#reloj').onchange = e => orden('RELOJ ' + (e.target.checked ? 1 : 0)).catch(() => {});
+$('#noche').onchange = e => orden('NOCHE ' + e.target.value).catch(() => {});
+$('#btnNombre').onclick = () => {
+  const n = $('#nombreVisor').value.trim();
+  if (!n) return;
+  orden('NOMBRE ' + n).then(() => ponerEstado(MODO_WIFI ? 'Nombre guardado' : 'Nombre guardado (en Bluetooth se verá al reiniciar el visor)', 'ok')).catch(() => {});
+};
+$('#btnCodigo').onclick = () => { codigo = $('#codigo').value.trim(); entrarWifi(); };
 dibujar();
+if (MODO_WIFI) { if (codigo) entrarWifi(); else pedirCodigo('Escribe el código de acceso'); }
 </script>
 </body>
 </html>
