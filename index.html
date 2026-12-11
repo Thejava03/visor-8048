@@ -62,6 +62,10 @@
     </div>
     <canvas id="lienzo" width="800" height="480"></canvas>
     <div class="pista">Pellizca para acercar o alejar · arrastra para mover · doble toque para centrar</div>
+    <label class="etiqueta" style="align-items:center">
+      <span>Alta resolución (1600×960, para hacer zoom en la pantalla; tarda más)</span>
+      <input type="checkbox" id="hd" checked style="width:22px;height:22px;accent-color:var(--acento)">
+    </label>
     <div class="etiqueta"><span>Calidad JPEG</span><span id="valCalidad">85 %</span></div>
     <input type="range" id="calidad" min="50" max="95" value="85">
     <button class="principal" id="btnEnviar" style="width:100%;margin-top:10px" disabled>Enviar a la pantalla</button>
@@ -173,21 +177,23 @@ async function cargarArchivo(f) {
   reencuadrar();
   $('#btnEnviar').disabled = !chDatos;
 }
-function dibujar() {
-  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+// Pinta el encuadre en el contexto c a k veces la resolución de la pantalla (k = 2: HD)
+function dibujar(c = ctx, k = 1) {
+  c.setTransform(k, 0, 0, k, 0, 0);
+  c.fillStyle = '#000'; c.fillRect(0, 0, W, H);
   if (!imagen) return;
   const girada = giro % 180 !== 0;
   const iw = girada ? imagen.naturalHeight : imagen.naturalWidth;
   const ih = girada ? imagen.naturalWidth : imagen.naturalHeight;
   const base = modo === 'rellenar' ? Math.max(W / iw, H / ih) : Math.min(W / iw, H / ih);
   const esc = base * zoom;
-  ctx.save();
-  ctx.translate(W / 2 + desX, H / 2 + desY);
-  ctx.rotate(giro * Math.PI / 180);
-  ctx.imageSmoothingQuality = 'high';
+  c.save();
+  c.translate(W / 2 + desX, H / 2 + desY);
+  c.rotate(giro * Math.PI / 180);
+  c.imageSmoothingQuality = 'high';
   const dw = imagen.naturalWidth * esc, dh = imagen.naturalHeight * esc;
-  ctx.drawImage(imagen, -dw / 2, -dh / 2, dw, dh);
-  ctx.restore();
+  c.drawImage(imagen, -dw / 2, -dh / 2, dw, dh);
+  c.restore();
 }
 
 // ---------- zoom y encuadre con los dedos ----------
@@ -259,7 +265,13 @@ lienzo.addEventListener('wheel', e => {
 }, { passive: false });
 
 function aJpeg(calidad) {
-  return new Promise(ok => lienzo.toBlob(b => b.arrayBuffer().then(a => ok(new Uint8Array(a))), 'image/jpeg', calidad));
+  let origen = lienzo;
+  if ($('#hd').checked) {  // lienzo aparte al doble de resolución con el mismo encuadre
+    origen = document.createElement('canvas');
+    origen.width = W * 2; origen.height = H * 2;
+    dibujar(origen.getContext('2d'), 2);
+  }
+  return new Promise(ok => origen.toBlob(b => b.arrayBuffer().then(a => ok(new Uint8Array(a))), 'image/jpeg', calidad));
 }
 
 // ---------- CRC32 (igual que en la placa) ----------
