@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Visor 8048</title>
+<style>
+  :root { --fondo:#11151c; --panel:#1b222d; --borde:#2c3644; --texto:#e8ecf1; --suave:#9aa6b5; --acento:#d9653b; --ok:#5fcf86; --err:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.4 -apple-system, system-ui, sans-serif; background:var(--fondo); color:var(--texto);
+         padding:calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 24px); }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--suave); font-size:14px; margin:0 0 16px; }
+  .tarjeta { background:var(--panel); border:1px solid var(--borde); border-radius:14px; padding:14px; margin-bottom:14px; }
+  button, label.boton { appearance:none; border:0; border-radius:10px; padding:12px 14px; font:600 16px -apple-system, system-ui, sans-serif;
+         background:var(--borde); color:var(--texto); cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
+  button.principal, label.principal { background:var(--acento); color:#fff; }
+  button:disabled { opacity:.45; }
+  .fila { display:flex; gap:8px; flex-wrap:wrap; }
+  .fila > * { flex:1 1 auto; }
+  #estado { font-size:14px; color:var(--suave); margin-top:10px; min-height:20px; }
+  #estado.ok { color:var(--ok); } #estado.err { color:var(--err); }
+  canvas { width:100%; aspect-ratio:800/480; border-radius:8px; background:#000; display:block; }
+  .opciones { display:flex; gap:6px; margin:10px 0; }
+  .opciones button { flex:1; padding:9px 6px; font-size:14px; }
+  .opciones button.activo { background:var(--acento); color:#fff; }
+  progress { width:100%; height:10px; margin-top:10px; accent-color:var(--acento); }
+  input[type=range] { width:100%; accent-color:var(--acento); }
+  .etiqueta { font-size:14px; color:var(--suave); display:flex; justify-content:space-between; margin-top:8px; }
+  select { width:100%; padding:10px; border-radius:10px; background:var(--borde); color:var(--texto); border:0; font-size:16px; }
+  #aviso { display:none; background:#3a2418; border:1px solid var(--acento); }
+  input[type=file] { display:none; }
+</style>
+</head>
+<body>
+  <h1>Visor 8048</h1>
+  <p class="sub">Envía fotos por Bluetooth a la pantalla ESP32-8048S043.</p>
+
+  <div class="tarjeta" id="aviso">
+    Este navegador no tiene Web Bluetooth. En iPhone abre esta página con la app gratuita
+    <b>Bluefy</b> (App Store). En Android/PC usa Chrome.
+  </div>
+
+  <div class="tarjeta">
+    <div class="fila">
+      <button class="principal" id="btnConectar">Conectar</button>
+      <button id="btnDesconectar" disabled>Desconectar</button>
+    </div>
+    <div id="estado">Sin conectar</div>
+  </div>
+
+  <div class="tarjeta">
+    <label class="boton principal" style="width:100%">
+      Elegir foto
+      <input type="file" id="archivo" accept="image/*">
+    </label>
+    <div class="opciones">
+      <button data-modo="rellenar" class="activo">Rellenar</button>
+      <button data-modo="ajustar">Ajustar</button>
+      <button id="btnGirar">Girar 90°</button>
+    </div>
+    <canvas id="lienzo" width="800" height="480"></canvas>
+    <div class="etiqueta"><span>Calidad JPEG</span><span id="valCalidad">85 %</span></div>
+    <input type="range" id="calidad" min="50" max="95" value="85">
+    <button class="principal" id="btnEnviar" style="width:100%;margin-top:10px" disabled>Enviar a la pantalla</button>
+    <progress id="progreso" value="0" max="1" hidden></progress>
+  </div>
+
+  <div class="tarjeta">
+    <div class="fila">
+      <button data-orden="ANT" class="nav" disabled>◀ Anterior</button>
+      <button data-orden="SIG" class="nav" disabled>Siguiente ▶</button>
+    </div>
+    <div class="etiqueta"><span>Pase de diapositivas</span></div>
+    <select id="pase" disabled>
+      <option value="0">Apagado</option><option value="5">Cada 5 s</option><option value="10">Cada 10 s</option>
+      <option value="30">Cada 30 s</option><option value="60">Cada minuto</option><option value="300">Cada 5 min</option>
+    </select>
+    <div class="etiqueta"><span>Brillo</span><span id="valBrillo"></span></div>
+    <input type="range" id="brillo" min="5" max="255" value="255" disabled>
+    <div class="fila" style="margin-top:12px">
+      <button data-orden="BORRAR" class="nav" disabled>Borrar la actual</button>
+      <button data-orden="BORRARTODO" class="nav" disabled>Borrar todas</button>
+    </div>
+  </div>
+
+<script>
+const SERVICIO = '6e400001-7a1d-4c8b-9e60-8048a0b1c2d3';
+const CONTROL  = '6e400002-7a1d-4c8b-9e60-8048a0b1c2d3';
+const DATOS    = '6e400003-7a1d-4c8b-9e60-8048a0b1c2d3';
+const W = 800, H = 480;
+
+const $ = s => document.querySelector(s);
+const estado = $('#estado'), lienzo = $('#lienzo'), ctx = lienzo.getContext('2d');
+let dispositivo = null, chControl = null, chDatos = null;
+let info = { actual:0, total:0, libre:0, mtu:0, cap:512, pase:0, brillo:255 };
+let imagen = null, modo = 'rellenar', giro = 0, enviando = false;
+
+if (!navigator.bluetooth) $('#aviso').style.display = 'block';
+
+function ponerEstado(txt, tipo = '') { estado.textContent = txt; estado.className = tipo; }
+
+// ---------- respuestas (notify) ----------
+let esperas = [];  // promesas a la espera de la siguiente respuesta
+function alRecibir(ev) {
+  const txt = new TextDecoder().decode(ev.target.value);
+  if (txt.startsWith('INFO ')) leerInfo(txt);
+  const w = esperas.shift();
+  if (w) { clearTimeout(w.t); w.ok(txt); }
+}
+function esperarRespuesta(ms = 15000) {
+  return new Promise((ok, mal) => {
+    const w = { ok, t: setTimeout(() => { esperas = esperas.filter(x => x !== w); mal(new Error('La pantalla no responde')); }, ms) };
+    esperas.push(w);
+  });
+}
+const escribirConResp = (ch, v) => ch.writeValueWithResponse ? ch.writeValueWithResponse(v) : ch.writeValue(v);
+async function orden(txt, ms) {
+  const r = esperarRespuesta(ms);
+  await escribirConResp(chControl, new TextEncoder().encode(txt));
+  return r;
+}
+function leerInfo(txt) {
+  const p = txt.split(' ').slice(1).map(Number);
+  info = { actual:p[0], total:p[1], libre:p[2], mtu:p[3], cap:p[4], pase:p[5], brillo:p[6] };
+  $('#pase').value = String(info.pase);
+  if (![...$('#pase').options].some(o => o.value === String(info.pase))) $('#pase').value = '0';
+  $('#brillo').value = info.brillo;
+  $('#valBrillo').textContent = Math.round(info.brillo / 2.55) + ' %';
+  if (!enviando) ponerEstado(`Conectado · foto ${info.actual} de ${info.total} · ${info.libre} KB libres`, 'ok');
+}
+
+// ---------- conexión ----------
+async function conectar() {
+  try {
+    ponerEstado('Buscando la pantalla...');
+    dispositivo = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICIO] }], optionalServices: [SERVICIO] });
+    dispositivo.addEventListener('gattserverdisconnected', alDesconectar);
+    const gatt = await dispositivo.gatt.connect();
+    const svc = await gatt.getPrimaryService(SERVICIO);
+    chControl = await svc.getCharacteristic(CONTROL);
+    chDatos = await svc.getCharacteristic(DATOS);
+    await chControl.startNotifications();
+    chControl.addEventListener('characteristicvaluechanged', alRecibir);
+    activar(true);
+    await new Promise(r => setTimeout(r, 300));  // deja que se negocie el MTU
+    await orden('INFO');
+  } catch (e) {
+    ponerEstado(e.message || String(e), 'err');
+  }
+}
+function alDesconectar() {
+  activar(false);
+  esperas.forEach(w => { clearTimeout(w.t); w.ok('DESCONECTADO'); }); esperas = [];
+  ponerEstado('Desconectado', 'err');
+}
+function activar(si) {
+  $('#btnConectar').disabled = si;
+  $('#btnDesconectar').disabled = !si;
+  document.querySelectorAll('.nav, #pase, #brillo').forEach(b => b.disabled = !si);
+  $('#btnEnviar').disabled = !(si && imagen);
+}
+
+// ---------- imagen ----------
+async function cargarArchivo(f) {
+  const url = URL.createObjectURL(f);
+  const img = new Image();
+  img.src = url;
+  await img.decode();  // iOS ya aplica la orientación EXIF y abre HEIC
+  imagen = img; giro = 0;
+  dibujar();
+  $('#btnEnviar').disabled = !chDatos;
+}
+function dibujar() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  if (!imagen) return;
+  const girada = giro % 180 !== 0;
+  const iw = girada ? imagen.naturalHeight : imagen.naturalWidth;
+  const ih = girada ? imagen.naturalWidth : imagen.naturalHeight;
+  const esc = modo === 'rellenar' ? Math.max(W / iw, H / ih) : Math.min(W / iw, H / ih);
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.rotate(giro * Math.PI / 180);
+  ctx.imageSmoothingQuality = 'high';
+  const dw = imagen.naturalWidth * esc, dh = imagen.naturalHeight * esc;
+  ctx.drawImage(imagen, -dw / 2, -dh / 2, dw, dh);
+  ctx.restore();
+}
+function aJpeg(calidad) {
+  return new Promise(ok => lienzo.toBlob(b => b.arrayBuffer().then(a => ok(new Uint8Array(a))), 'image/jpeg', calidad));
+}
+
+// ---------- CRC32 (igual que en la placa) ----------
+const TABLA = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+function crc32(d) { let c = 0xFFFFFFFF; for (let i = 0; i < d.length; i++) c = TABLA[(c ^ d[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+
+// ---------- envío ----------
+async function enviar() {
+  if (enviando || !imagen) return;
+  enviando = true; $('#btnEnviar').disabled = true;
+  const prog = $('#progreso'); prog.hidden = false; prog.value = 0;
+  try {
+    let q = $('#calidad').value / 100, jpeg = await aJpeg(q);
+    while (jpeg.length > info.cap * 1024 && q > 0.4) { q -= 0.1; jpeg = await aJpeg(q); }
+    if (jpeg.length > info.cap * 1024) throw new Error('La imagen es demasiado grande');
+
+    // Trozo = MTU - 3 (cabecera ATT) - 4 (offset). iOS suele dar MTU 185 o más.
+    const trozo = Math.max(16, Math.min(info.mtu > 23 ? info.mtu - 3 : 185 - 3, 512) - 4);
+    const r = await orden('INI ' + jpeg.length);
+    if (r !== 'OK INI') throw new Error('La pantalla rechazó el envío: ' + r);
+
+    const t0 = performance.now();
+    let desde = 0, intentos = 0;
+    while (true) {
+      await enviarDesde(jpeg, desde, trozo, prog);
+      const fin = await orden('FIN ' + crc32(jpeg).toString(16), 20000);
+      if (fin.startsWith('FALTA ') && ++intentos <= 5) { desde = parseInt(fin.slice(6)); continue; }
+      if (fin.startsWith('OK')) {
+        const s = (performance.now() - t0) / 1000;
+        ponerEstado(`Enviada (${Math.round(jpeg.length / 1024)} KB en ${s.toFixed(1)} s)`, 'ok');
+        setTimeout(() => orden('INFO').catch(() => {}), 200);
+        break;
+      }
+      throw new Error({ 'ERR CRC':'Datos corruptos, prueba otra vez', 'ERR JPEG':'La pantalla no pudo leer el JPEG' }[fin] || fin);
+    }
+  } catch (e) {
+    ponerEstado(e.message || String(e), 'err');
+  } finally {
+    enviando = false; prog.hidden = true;
+    $('#btnEnviar').disabled = !(chDatos && imagen);
+  }
+}
+async function enviarDesde(jpeg, desde, trozo, prog) {
+  const sinResp = !!chDatos.writeValueWithoutResponse;
+  let n = 0;
+  for (let off = desde; off < jpeg.length; off += trozo) {
+    const len = Math.min(trozo, jpeg.length - off);
+    const p = new Uint8Array(len + 4);
+    new DataView(p.buffer).setUint32(0, off, true);
+    p.set(jpeg.subarray(off, off + len), 4);
+    // Cada 20 trozos uno con respuesta: hace de freno para no desbordar la cola de iOS
+    if (sinResp && ++n % 20 !== 0) await chDatos.writeValueWithoutResponse(p);
+    else await escribirConResp(chDatos, p);
+    prog.value = (off + len) / jpeg.length;
+    ponerEstado(`Enviando... ${Math.round(prog.value * 100)} %`);
+  }
+}
+
+// ---------- eventos ----------
+$('#btnConectar').onclick = conectar;
+$('#btnDesconectar').onclick = () => dispositivo?.gatt.disconnect();
+$('#archivo').onchange = e => e.target.files[0] && cargarArchivo(e.target.files[0]).catch(err => ponerEstado('No se pudo abrir la foto: ' + err.message, 'err'));
+document.querySelectorAll('[data-modo]').forEach(b => b.onclick = () => {
+  modo = b.dataset.modo;
+  document.querySelectorAll('[data-modo]').forEach(x => x.classList.toggle('activo', x === b));
+  dibujar();
+});
+$('#btnGirar').onclick = () => { giro = (giro + 90) % 360; dibujar(); };
+$('#calidad').oninput = e => $('#valCalidad').textContent = e.target.value + ' %';
+$('#btnEnviar').onclick = enviar;
+document.querySelectorAll('[data-orden]').forEach(b => b.onclick = () => {
+  if (b.dataset.orden === 'BORRARTODO' && !confirm('¿Borrar todas las fotos de la pantalla?')) return;
+  orden(b.dataset.orden).catch(e => ponerEstado(e.message, 'err'));
+});
+$('#pase').onchange = e => orden('PASE ' + e.target.value).catch(() => {});
+let tBrillo;
+$('#brillo').oninput = e => {
+  $('#valBrillo').textContent = Math.round(e.target.value / 2.55) + ' %';
+  clearTimeout(tBrillo); tBrillo = setTimeout(() => orden('BRILLO ' + e.target.value).catch(() => {}), 150);
+};
+dibujar();
+</script>
+</body>
+</html>
