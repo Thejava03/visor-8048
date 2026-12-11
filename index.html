@@ -20,7 +20,8 @@
   .fila > * { flex:1 1 auto; }
   #estado { font-size:14px; color:var(--suave); margin-top:10px; min-height:20px; }
   #estado.ok { color:var(--ok); } #estado.err { color:var(--err); }
-  canvas { width:100%; aspect-ratio:800/480; border-radius:8px; background:#000; display:block; }
+  canvas { width:100%; aspect-ratio:800/480; border-radius:8px; background:#000; display:block; touch-action:none; }
+  .pista { font-size:13px; color:var(--suave); text-align:center; margin-top:6px; }
   .opciones { display:flex; gap:6px; margin:10px 0; }
   .opciones button { flex:1; padding:9px 6px; font-size:14px; }
   .opciones button.activo { background:var(--acento); color:#fff; }
@@ -60,6 +61,7 @@
       <button id="btnGirar">Girar 90°</button>
     </div>
     <canvas id="lienzo" width="800" height="480"></canvas>
+    <div class="pista">Pellizca para acercar o alejar · arrastra para mover · doble toque para centrar</div>
     <div class="etiqueta"><span>Calidad JPEG</span><span id="valCalidad">85 %</span></div>
     <input type="range" id="calidad" min="50" max="95" value="85">
     <button class="principal" id="btnEnviar" style="width:100%;margin-top:10px" disabled>Enviar a la pantalla</button>
@@ -168,7 +170,7 @@ async function cargarArchivo(f) {
   img.src = url;
   await img.decode();  // iOS ya aplica la orientación EXIF y abre HEIC
   imagen = img; giro = 0;
-  dibujar();
+  reencuadrar();
   $('#btnEnviar').disabled = !chDatos;
 }
 function dibujar() {
@@ -177,15 +179,85 @@ function dibujar() {
   const girada = giro % 180 !== 0;
   const iw = girada ? imagen.naturalHeight : imagen.naturalWidth;
   const ih = girada ? imagen.naturalWidth : imagen.naturalHeight;
-  const esc = modo === 'rellenar' ? Math.max(W / iw, H / ih) : Math.min(W / iw, H / ih);
+  const base = modo === 'rellenar' ? Math.max(W / iw, H / ih) : Math.min(W / iw, H / ih);
+  const esc = base * zoom;
   ctx.save();
-  ctx.translate(W / 2, H / 2);
+  ctx.translate(W / 2 + desX, H / 2 + desY);
   ctx.rotate(giro * Math.PI / 180);
   ctx.imageSmoothingQuality = 'high';
   const dw = imagen.naturalWidth * esc, dh = imagen.naturalHeight * esc;
   ctx.drawImage(imagen, -dw / 2, -dh / 2, dw, dh);
   ctx.restore();
 }
+
+// ---------- zoom y encuadre con los dedos ----------
+// zoom: multiplica el encuadre de Rellenar/Ajustar; desX/desY: desplazamiento en px de la pantalla (800x480)
+let zoom = 1, desX = 0, desY = 0;
+const ZOOM_MIN = 0.2, ZOOM_MAX = 10;
+function reencuadrar() { zoom = 1; desX = 0; desY = 0; dibujar(); }
+
+// Posición de un toque en coordenadas del lienzo (800x480), no de la página
+function aLienzo(cx, cy) {
+  const r = lienzo.getBoundingClientRect();
+  return { x: (cx - r.left) * W / r.width, y: (cy - r.top) * H / r.height };
+}
+const dedos = new Map();  // pointerId -> posición en el lienzo
+let gesto = null;         // estado al empezar el gesto actual
+let ultimoToque = 0;
+
+function empezarGesto() {
+  const p = [...dedos.values()];
+  if (!p.length) { gesto = null; return; }
+  const medio = p.length > 1 ? { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 } : p[0];
+  const dist = p.length > 1 ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) : 0;
+  gesto = { medio, dist, zoom, desX, desY };
+}
+lienzo.addEventListener('pointerdown', e => {
+  if (!imagen) return;
+  lienzo.setPointerCapture(e.pointerId);
+  dedos.set(e.pointerId, aLienzo(e.clientX, e.clientY));
+  if (dedos.size === 1) {  // doble toque: vuelve al encuadre inicial
+    const ahora = performance.now();
+    if (ahora - ultimoToque < 300) reencuadrar();
+    ultimoToque = ahora;
+  }
+  empezarGesto();
+});
+lienzo.addEventListener('pointermove', e => {
+  if (!dedos.has(e.pointerId) || !gesto) return;
+  dedos.set(e.pointerId, aLienzo(e.clientX, e.clientY));
+  const p = [...dedos.values()];
+  const medio = p.length > 1 ? { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 } : p[0];
+  let z = gesto.zoom;
+  if (p.length > 1 && gesto.dist > 0) {
+    z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, gesto.zoom * Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) / gesto.dist));
+  }
+  // El punto de la foto que estaba bajo los dedos se queda bajo los dedos
+  const px = (gesto.medio.x - W / 2 - gesto.desX) / gesto.zoom;
+  const py = (gesto.medio.y - H / 2 - gesto.desY) / gesto.zoom;
+  zoom = z;
+  desX = medio.x - W / 2 - px * z;
+  desY = medio.y - H / 2 - py * z;
+  dibujar();
+});
+function soltarDedo(e) {
+  if (!dedos.delete(e.pointerId)) return;
+  empezarGesto();  // al pasar de 2 dedos a 1 se sigue arrastrando sin saltos
+}
+lienzo.addEventListener('pointerup', soltarDedo);
+lienzo.addEventListener('pointercancel', soltarDedo);
+// Rueda del ratón (en el PC): zoom alrededor del cursor
+lienzo.addEventListener('wheel', e => {
+  if (!imagen) return;
+  e.preventDefault();
+  const c = aLienzo(e.clientX, e.clientY);
+  const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom * Math.exp(-e.deltaY / 300)));
+  desX = c.x - W / 2 - (c.x - W / 2 - desX) * z / zoom;
+  desY = c.y - H / 2 - (c.y - H / 2 - desY) * z / zoom;
+  zoom = z;
+  dibujar();
+}, { passive: false });
+
 function aJpeg(calidad) {
   return new Promise(ok => lienzo.toBlob(b => b.arrayBuffer().then(a => ok(new Uint8Array(a))), 'image/jpeg', calidad));
 }
@@ -253,9 +325,9 @@ $('#archivo').onchange = e => e.target.files[0] && cargarArchivo(e.target.files[
 document.querySelectorAll('[data-modo]').forEach(b => b.onclick = () => {
   modo = b.dataset.modo;
   document.querySelectorAll('[data-modo]').forEach(x => x.classList.toggle('activo', x === b));
-  dibujar();
+  reencuadrar();
 });
-$('#btnGirar').onclick = () => { giro = (giro + 90) % 360; dibujar(); };
+$('#btnGirar').onclick = () => { giro = (giro + 90) % 360; reencuadrar(); };
 $('#calidad').oninput = e => $('#valCalidad').textContent = e.target.value + ' %';
 $('#btnEnviar').onclick = enviar;
 document.querySelectorAll('[data-orden]').forEach(b => b.onclick = () => {
