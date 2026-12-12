@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Visor de fotos y vídeos</title>
+<title>Visor de fotos y GIF</title>
 <style>
   :root { --fondo:#11151c; --panel:#1b222d; --borde:#2c3644; --texto:#e8ecf1; --suave:#9aa6b5; --acento:#d9653b; --ok:#5fcf86; --err:#ff6b6b; }
   * { box-sizing:border-box; }
@@ -37,7 +37,7 @@
 </head>
 <body>
   <h1 id="titulo">Visor de fotos</h1>
-  <p class="sub" id="subtitulo">Envía fotos a tu visor por Bluetooth (los vídeos, por WiFi).</p>
+  <p class="sub" id="subtitulo">Envía fotos a tu visor por Bluetooth (los GIF, por WiFi).</p>
 
   <div class="tarjeta" id="aviso">
     <b>Este navegador no puede usar Bluetooth.</b><br>
@@ -61,13 +61,13 @@
   </div>
 
   <div class="tarjeta">
-    <div class="etiqueta"><span>Tu nombre (sale en la pantalla con cada foto o vídeo)</span></div>
+    <div class="etiqueta"><span>Tu nombre (sale en la pantalla con cada foto o GIF)</span></div>
     <input id="remitente" maxlength="30" placeholder="Por ejemplo, María" class="texto" autocomplete="given-name">
   </div>
 
   <div class="tarjeta">
     <label class="boton principal" style="width:100%">
-      Elegir foto o vídeo
+      Elegir foto, GIF o vídeo (se convierte en GIF)
       <input type="file" id="archivo" accept="image/*,video/*">
     </label>
     <div class="opciones">
@@ -77,13 +77,6 @@
     </div>
     <canvas id="lienzo" width="800" height="480"></canvas>
     <div class="pista">Pellizca para acercar o alejar · arrastra para mover · doble toque para centrar</div>
-    <div id="filaModoVideo" hidden>
-      <div class="etiqueta"><span>Calidad del vídeo</span></div>
-      <select id="modoVideo">
-        <option value="fluido">Fluido (400×240 ampliado, 15 fotogramas/s)</option>
-        <option value="nitido">Nítido (800×480, 3-8 fotogramas/s)</option>
-      </select>
-    </div>
     <div class="pista" id="infoVideo" hidden></div>
     <label class="etiqueta" style="align-items:center" id="filaHd">
       <span id="txtHd">Alta resolución (1600×960, para hacer zoom en la pantalla; tarda más)</span>
@@ -147,7 +140,7 @@ $('#remitente').onchange = e => localStorage.setItem('remitente', e.target.value
 if (MODO_WIFI) {
   $('#subtitulo').textContent = 'Envía fotos a tu visor por WiFi.';
   $('#filaBle').hidden = true; $('#pistaBle').hidden = true;
-  $('#subtitulo').textContent = 'Envía fotos y vídeos a tu visor por WiFi.';
+  $('#subtitulo').textContent = 'Envía fotos y GIF animados a tu visor por WiFi.';
   $('#txtHd').textContent = 'Alta resolución (1600×960, para hacer zoom en la pantalla)';
 } else if (!navigator.bluetooth) {
   $('#aviso').style.display = 'block';
@@ -279,9 +272,11 @@ function activar(si) {
 
 // ---------- imagen ----------
 let urlArchivo = null;
+let gifArchivo = null;  // bytes de un GIF elegido tal cual (se envía sin tocar si cabe)
 async function cargarArchivo(f) {
   if (urlArchivo) URL.revokeObjectURL(urlArchivo);
   const url = urlArchivo = URL.createObjectURL(f);
+  gifArchivo = null;
   if (f.type.startsWith('video/') || /\.(mov|mp4|m4v)$/i.test(f.name)) {
     imagen = await cargarVideo(url);
     esVideo = true;
@@ -291,32 +286,31 @@ async function cargarArchivo(f) {
     await img.decode();  // iOS ya aplica la orientación EXIF y abre HEIC
     imagen = img;
     esVideo = false;
+    // Un GIF de hasta 480x480 se manda tal cual (animado); si es mayor, como foto
+    if (f.type === 'image/gif' && img.naturalWidth <= 480 && img.naturalHeight <= 480)
+      gifArchivo = new Uint8Array(await f.arrayBuffer());
   }
   giro = 0;
-  $('#filaHd').hidden = esVideo;
-  $('#infoVideo').hidden = !esVideo;
-  $('#filaModoVideo').hidden = !esVideo || !MODO_WIFI;
-  textoVideo();
+  $('#filaHd').hidden = esVideo || !!gifArchivo;
+  $('#infoVideo').hidden = !esVideo && !gifArchivo;
+  if (esVideo) {
+    const d = imagen.duration;
+    $('#infoVideo').textContent = MODO_WIFI
+      ? `Se convertirá en un GIF de ${GIF_W}×${GIF_H} a ${GIF_FPS} fotogramas por segundo, sin sonido` +
+        (d > GIF_MAX_S ? ` (los primeros ${GIF_MAX_S} s de ${Math.round(d)})` : ` (${Math.round(d)} s)`) +
+        '. Encuádralo como una foto.'
+      : 'Los GIF solo se pueden enviar por WiFi (en la pantalla: mantén pulsado → Ajustes → WiFi)';
+  } else if (gifArchivo) {
+    $('#infoVideo').textContent = MODO_WIFI ? 'GIF animado: se envía tal cual, sin recortar.'
+      : 'Los GIF solo se pueden enviar por WiFi; por Bluetooth se envía como foto fija.';
+  }
   reencuadrar();
   $('#btnEnviar').disabled = !conectado;
 }
-function textoVideo() {
-  if (esVideo) {
-    const VIDEO_FPS = modoVideo().fps;
-    const d = imagen.duration;
-    $('#infoVideo').textContent = MODO_WIFI
-      ? `Vídeo de ${Math.round(d)} s · se envían ${d > VIDEO_MAX_S ? 'los primeros ' + VIDEO_MAX_S : 'los'} segundos, sin sonido, a ${VIDEO_FPS} fotogramas por segundo` +
-        (info.sd ? '' : ' · sin microSD, el envío tarda ~1 min por cada 4 MB')
-      : 'Los vídeos solo se pueden enviar por WiFi (en la pantalla: mantén pulsado → Ajustes → WiFi)';
-  }
-}
 
-// ---------- vídeo ----------
-// La placa no descodifica H.264/HEVC: aquí se convierte en fotogramas JPEG de 800x480 (MJV)
-// fluido: 400x240 que la placa amplía al doble (descomprime 4 veces menos); nítido: 800x480
-const VIDEO_MAX_S = 30;
-const MODOS_VIDEO = { fluido: { w: 400, h: 240, fps: 15 }, nitido: { w: 800, h: 480, fps: 8 } };
-const modoVideo = () => MODOS_VIDEO[$('#modoVideo').value] || MODOS_VIDEO.fluido;
+// ---------- vídeo → GIF animado (todo en el móvil) ----------
+// La placa amplía al doble lo de 400x240 (su librería de GIF llega a 480 de ancho)
+const GIF_W = 400, GIF_H = 240, GIF_FPS = 20, GIF_MAX_S = 15;
 let elVideo = null;
 async function cargarVideo(url) {
   if (!elVideo) {  // en el DOM (invisible): Safari no da fotogramas de un vídeo suelto
@@ -346,47 +340,167 @@ function buscar(v, t) {
     v.currentTime = t;
   });
 }
-function lienzoAJpeg(c, q) {
-  return new Promise(ok => c.toBlob(b => b.arrayBuffer().then(a => ok(new Uint8Array(a))), 'image/jpeg', q));
+
+// Paleta común de 255 colores por corte de la mediana sobre un histograma RGB555.
+// El índice 255 queda reservado: "transparente" = el píxel no cambia respecto al anterior.
+function paletaMediana(hist) {
+  const cajas = [[]];
+  for (let i = 0; i < 32768; i++) if (hist[i]) cajas[0].push(i);
+  const canal = (b, e) => e === 0 ? b >> 10 : e === 1 ? (b >> 5) & 31 : b & 31;
+  while (cajas.length < 255) {
+    let mejor = -1, valor = 0, eje = 0;
+    cajas.forEach((c, k) => {
+      if (c.length < 2) return;
+      let n = 0;
+      const mn = [31, 31, 31], mx = [0, 0, 0];
+      for (const b of c) { n += hist[b]; for (let e = 0; e < 3; e++) { const v = canal(b, e); if (v < mn[e]) mn[e] = v; if (v > mx[e]) mx[e] = v; } }
+      for (let e = 0; e < 3; e++) { const val = (mx[e] - mn[e]) * Math.sqrt(n); if (val > valor) { valor = val; mejor = k; eje = e; } }
+    });
+    if (mejor < 0) break;
+    const c = cajas[mejor].sort((a, b) => canal(a, eje) - canal(b, eje));
+    let total = 0; for (const b of c) total += hist[b];
+    let acum = 0, corte = 1;
+    for (let i = 0; i < c.length - 1; i++) { acum += hist[c[i]]; if (acum >= total / 2) { corte = i + 1; break; } }
+    cajas.splice(mejor, 1, c.slice(0, corte), c.slice(corte));
+  }
+  const pal = new Uint8Array(256 * 3);
+  cajas.forEach((c, k) => {
+    let r = 0, g = 0, b = 0, n = 0;
+    for (const x of c) { const w = hist[x]; r += (x >> 10) * w; g += ((x >> 5) & 31) * w; b += (x & 31) * w; n += w; }
+    if (!n) return;
+    pal[k * 3] = Math.round(r / n * 255 / 31); pal[k * 3 + 1] = Math.round(g / n * 255 / 31); pal[k * 3 + 2] = Math.round(b / n * 255 / 31);
+  });
+  return { pal, n: cajas.length };
 }
-async function enviarVideo(de, prog, t0) {
-  if (!MODO_WIFI) throw new Error('Los vídeos solo se pueden enviar por WiFi: en la pantalla, mantén pulsado → Ajustes → WiFi');
-  const v = imagen;
-  const { w: VW, h: VH, fps: VIDEO_FPS } = modoVideo();
-  const dur = Math.min(v.duration, VIDEO_MAX_S);
-  const n = Math.max(1, Math.floor(dur * VIDEO_FPS));
-  const limite = Math.min(info.libre * 1024 - 128 * 1024, 256 * 1024 * 1024);
-  if (limite < 256 * 1024) throw new Error('No queda sitio en el visor: borra fotos o vídeos' + (info.sd ? '' : ', o pon una microSD'));
-  const c = document.createElement('canvas'); c.width = VW; c.height = VH;
-  const cx = c.getContext('2d');
-  // En fluido, como mucho 75 %: el JPEG pesa menos y la placa lo descomprime antes
-  const q = Math.min($('#calidad').value / 100, VW < W ? 0.75 : 1);
+
+// LZW de GIF (como omggif) con diccionario en tablas planas y "generaciones" para vaciarlo rápido
+const lzwCod = new Int32Array(4096 * 256), lzwGen = new Int32Array(4096 * 256);
+let lzwGenActual = 0;
+function lzw(ind) {
+  const out = [];
+  let acc = 0, bits = 0, tam = 9, sig = 258;
+  const emitir = c => { acc |= c << bits; bits += tam; while (bits >= 8) { out.push(acc & 255); acc >>>= 8; bits -= 8; } };
+  lzwGenActual++;
+  emitir(256);
+  let pre = ind[0];
+  for (let i = 1; i < ind.length; i++) {
+    const k = ind[i], clave = pre * 256 + k;
+    if (lzwGen[clave] === lzwGenActual) { pre = lzwCod[clave]; continue; }
+    emitir(pre);
+    if (sig === 4096) { emitir(256); sig = 258; tam = 9; lzwGenActual++; }
+    else { if (sig >= (1 << tam)) tam++; lzwGen[clave] = lzwGenActual; lzwCod[clave] = sig++; }
+    pre = k;
+  }
+  emitir(pre); emitir(257);
+  if (bits > 0) out.push(acc & 255);
+  return Uint8Array.from(out);
+}
+
+// Monta el archivo GIF89a: paleta global, bucle infinito y fotogramas {x,y,w,h,lzw,cs,transp}
+function montarGif(pal, fotogramas) {
+  let total = 13 + 768 + 19 + 1;
+  for (const f of fotogramas) total += 8 + 10 + 1 + f.lzw.length + Math.ceil(f.lzw.length / 255) + 1;
+  const d = new Uint8Array(total);
+  let o = 0;
+  const u8 = v => { d[o++] = v; }, u16 = v => { d[o++] = v & 255; d[o++] = v >> 8; };
+  for (const c of 'GIF89a') u8(c.charCodeAt(0));
+  u16(GIF_W); u16(GIF_H); u8(0xF7); u8(0); u8(0);
+  d.set(pal, o); o += 768;
+  u8(0x21); u8(0xFF); u8(11); for (const c of 'NETSCAPE2.0') u8(c.charCodeAt(0)); u8(3); u8(1); u16(0); u8(0);
+  for (const f of fotogramas) {
+    // Control: no se borra (cada fotograma pinta encima del anterior), duración, transparente 255
+    u8(0x21); u8(0xF9); u8(4); u8((1 << 2) | (f.transp ? 1 : 0)); u16(f.cs); u8(255); u8(0);
+    u8(0x2C); u16(f.x); u16(f.y); u16(f.w); u16(f.h); u8(0);
+    u8(8);
+    for (let i = 0; i < f.lzw.length; i += 255) { const n = Math.min(255, f.lzw.length - i); u8(n); d.set(f.lzw.subarray(i, i + n), o); o += n; }
+    u8(0);
+  }
+  u8(0x3B);
+  return d.subarray(0, o);
+}
+
+async function videoAGif(v, limite, prog) {
+  const dur = Math.min(v.duration, GIF_MAX_S);
+  const n = Math.max(1, Math.floor(dur * GIF_FPS));
+  const c = document.createElement('canvas'); c.width = GIF_W; c.height = GIF_H;
+  const cx = c.getContext('2d', { willReadFrequently: true });
+  const captura = async t => { await buscar(v, t); dibujar(cx, GIF_W / W); return cx.getImageData(0, 0, GIF_W, GIF_H).data; };
+
+  // 1) Paleta con 12 fotogramas repartidos por el vídeo
+  ponerEstado('Preparando el GIF: colores...');
+  const hist = new Uint32Array(32768);
+  for (let k = 0; k < 12; k++) {
+    const px = await captura(dur * k / 12);
+    for (let i = 0; i < px.length; i += 8) hist[((px[i] >> 3) << 10) | ((px[i + 1] >> 3) << 5) | (px[i + 2] >> 3)]++;
+  }
+  const { pal } = paletaMediana(hist);
+  const tabla = new Int16Array(32768).fill(-1);  // RGB555 -> índice más cercano (se rellena al usarse)
+  const indice = b => {
+    if (tabla[b] >= 0) return tabla[b];
+    const r = (b >> 10) * 255 / 31, g = ((b >> 5) & 31) * 255 / 31, bb = (b & 31) * 255 / 31;
+    let mejor = 0, dm = Infinity;
+    for (let k = 0; k < 255; k++) {
+      const dr = r - pal[k * 3], dg = g - pal[k * 3 + 1], db = bb - pal[k * 3 + 2];
+      const dd = dr * dr * 3 + dg * dg * 4 + db * db * 2;
+      if (dd < dm) { dm = dd; mejor = k; }
+    }
+    return tabla[b] = mejor;
+  };
+  // Tramado ordenado 4x4: fijo en cada posición, así lo que no se mueve no cambia entre fotogramas
+  const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(b => (b - 7.5) * 0.9);
+
+  // 2) Fotogramas: solo el rectángulo que cambia, con lo que no cambia transparente
+  const N = GIF_W * GIF_H, prev = new Uint8Array(N), act = new Uint8Array(N);
   const fotogramas = [];
-  let total = 16;
-  for (let i = 0; i < n; i++) {
-    await buscar(v, i / VIDEO_FPS);
-    dibujar(cx, VW / W);
-    const j = await lienzoAJpeg(c, q);
-    if (total + 4 + j.length > limite) break;  // no cabe más: se corta aquí
-    fotogramas.push(j); total += 4 + j.length;
-    prog.value = (i + 1) / n * 0.5;
-    ponerEstado(`Preparando el vídeo... ${Math.round((i + 1) / n * 100)} %`);
+  let total = 13 + 768 + 20;
+  for (let f = 0; f < n; f++) {
+    const px = await captura(f / GIF_FPS);
+    for (let y = 0, i = 0; y < GIF_H; y++) for (let x = 0; x < GIF_W; x++, i++) {
+      const t = BAYER[(y & 3) * 4 + (x & 3)], p = i * 4;
+      const r = Math.min(255, Math.max(0, px[p] + t)), g = Math.min(255, Math.max(0, px[p + 1] + t)), b = Math.min(255, Math.max(0, px[p + 2] + t));
+      act[i] = indice(((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3));
+    }
+    let x0 = 0, y0 = 0, x1 = GIF_W - 1, y1 = GIF_H - 1, transp = false;
+    if (f > 0) {
+      x0 = GIF_W; y0 = GIF_H; x1 = -1; y1 = -1;
+      for (let y = 0, i = 0; y < GIF_H; y++) for (let x = 0; x < GIF_W; x++, i++)
+        if (act[i] !== prev[i]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      if (x1 < 0) { fotogramas[fotogramas.length - 1].cs += 100 / GIF_FPS; continue; }  // nada cambia: dura más el anterior
+      transp = true;
+    }
+    const w = x1 - x0 + 1, h = y1 - y0 + 1, ind = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y0 + y) * GIF_W + x0 + x;
+      ind[y * w + x] = transp && act[i] === prev[i] ? 255 : act[i];
+    }
+    prev.set(act);
+    const datos = lzw(ind);
+    total += 19 + datos.length + Math.ceil(datos.length / 255) + 1;
+    if (total > limite) break;  // no cabe más: se corta aquí
+    fotogramas.push({ x: x0, y: y0, w, h, lzw: datos, cs: 100 / GIF_FPS, transp });
+    prog.value = (f + 1) / n * 0.5;
+    ponerEstado(`Preparando el GIF... ${Math.round((f + 1) / n * 100)} %`);
+    if (f % 5 === 4) await new Promise(r => setTimeout(r, 0));  // deja respirar a la página
   }
   await buscar(v, 0); dibujar();
-  if (fotogramas.length < 2) throw new Error('No hay sitio en el visor para este vídeo');
-  const recortado = fotogramas.length < n;
-  // Cabecera MJV1 + [tamaño][JPEG] por fotograma
-  const datos = new Uint8Array(total), dv = new DataView(datos.buffer);
-  datos.set([77, 74, 86, 49], 0);  // "MJV1"
-  dv.setUint16(4, VW, true); dv.setUint16(6, VH, true);
-  dv.setUint16(8, Math.round(1000 / VIDEO_FPS), true); dv.setUint16(10, 0, true);
-  dv.setUint32(12, fotogramas.length, true);
-  let o = 16;
-  for (const f of fotogramas) { dv.setUint32(o, f.length, true); datos.set(f, o + 4); o += 4 + f.length; }
-  const r = await subirVideo(datos, de, prog);
+  const segundos = fotogramas.reduce((s, f) => s + f.cs, 0) / 100;
+  return { gif: montarGif(pal, fotogramas), segundos, recortado: segundos < dur - 0.2 };
+}
+
+async function enviarGif(de, prog, t0) {
+  if (!MODO_WIFI) throw new Error('Los GIF solo se pueden enviar por WiFi: en la pantalla, mantén pulsado → Ajustes → WiFi');
+  const limite = Math.min(info.libre * 1024 - 128 * 1024, 64 * 1024 * 1024);
+  if (limite < 256 * 1024) throw new Error('No queda sitio en el visor: borra fotos o GIF' + (info.sd ? '' : ', o pon una microSD'));
+  let gif = gifArchivo, extra = '';
+  if (!gif) {
+    const r = await videoAGif(imagen, limite, prog);
+    gif = r.gif;
+    extra = `, ${r.segundos.toFixed(1)} s${r.recortado ? ', recortado por falta de sitio' : ''}`;
+  } else if (gif.length > limite) throw new Error('No hay sitio en el visor para este GIF');
+  const r = await subirGif(gif, de, prog);
   if (!r.startsWith('OK')) throw new Error(textoError(r));
   const s = ((performance.now() - t0) / 1000).toFixed(0);
-  ponerEstado(`Vídeo enviado (${(total / 1048576).toFixed(1)} MB, ${(fotogramas.length / VIDEO_FPS).toFixed(0)} s${recortado ? ', recortado por falta de sitio' : ''}) en ${s} s`, 'ok');
+  ponerEstado(`GIF enviado (${(gif.length / 1048576).toFixed(1)} MB${extra}) en ${s} s`, 'ok');
   setTimeout(() => orden('INFO').catch(() => {}), 300);
 }
 // Pinta el encuadre en el contexto c a k veces la resolución de la pantalla (k = 2: HD)
@@ -496,7 +610,7 @@ async function enviar() {
   enviando = true; $('#btnEnviar').disabled = true;
   const prog = $('#progreso'); prog.hidden = false; prog.value = 0;
   try {
-    if (esVideo) { await enviarVideo($('#remitente').value.trim().slice(0, 30), prog, performance.now()); return; }
+    if ((esVideo || gifArchivo) && (esVideo || MODO_WIFI)) { await enviarGif($('#remitente').value.trim().slice(0, 30), prog, performance.now()); return; }
     let q = $('#calidad').value / 100, jpeg = await aJpeg(q);
     while (jpeg.length > info.cap * 1024 && q > 0.4) { q -= 0.1; jpeg = await aJpeg(q); }
     if (jpeg.length > info.cap * 1024) throw new Error('La imagen es demasiado grande');
@@ -541,11 +655,11 @@ function textoError(r) {
   return { 'ERR CRC': 'La foto llegó dañada, prueba otra vez', 'ERR JPEG': 'El visor no pudo abrir la foto',
            'ERR TAM': 'La foto es demasiado grande', 'ERR OCUPADO': 'El visor está recibiendo otra foto, espera un momento',
            'ERR CODIGO': 'Código de acceso incorrecto', 'DESCONECTADO': 'Se perdió la conexión',
-           'ERR ESPACIO': 'No hay sitio en el visor para este vídeo', 'ERR VIDEO': 'El vídeo no llegó bien, prueba otra vez',
-           'ERR GUARDAR': 'El visor no pudo guardar el vídeo',
+           'ERR ESPACIO': 'No hay sitio en el visor para este GIF', 'ERR GIF': 'El GIF no llegó bien o está dañado, prueba otra vez',
+           'ERR GUARDAR': 'El visor no pudo guardar el GIF',
            'ERR SIN_INI': 'El visor canceló el envío (tardó demasiado), prueba otra vez' }[r] || r;
 }
-// Vídeo en trozos de 256 KB: cada uno se confirma cuando ya está escrito, y si falla se repite
+// GIF en trozos de 256 KB: cada uno se confirma cuando ya está escrito, y si falla se repite
 // desde donde diga el visor. Así un corte no obliga a empezar de cero.
 async function postVisor(url, cuerpo, cab) {
   const c = new AbortController(), t = setTimeout(() => c.abort(), 60000);
@@ -556,16 +670,16 @@ async function postVisor(url, cuerpo, cab) {
     return await r.text();
   } finally { clearTimeout(t); }
 }
-async function subirVideo(datos, de, prog) {
+async function subirGif(datos, de, prog) {
   const TROZO = 256 * 1024;
-  const ini = await postVisor('/api/video/ini', null, { 'X-Tam': String(datos.length), 'X-De': encodeURIComponent(de) });
+  const ini = await postVisor('/api/gif/ini', null, { 'X-Tam': String(datos.length), 'X-De': encodeURIComponent(de) });
   if (ini !== 'OK') return ini;
   let desde = 0, fallos = 0;
   const t0 = performance.now();
   while (desde < datos.length) {
     let r;
     try {
-      r = await postVisor('/api/video/parte', datos.subarray(desde, desde + TROZO), { 'X-Desde': String(desde) });
+      r = await postVisor('/api/gif/parte', datos.subarray(desde, desde + TROZO), { 'X-Desde': String(desde) });
     } catch (e) {
       if (++fallos > 6) throw new Error('Se perdió la conexión con el visor');
       ponerEstado('Conexión perdida, reintentando...');
@@ -574,7 +688,7 @@ async function subirVideo(datos, de, prog) {
     }
     const [tipo, n] = r.split(' ');
     if (tipo !== 'OK' && tipo !== 'FALTA') return r;
-    if (tipo === 'FALTA' && ++fallos > 6) throw new Error('El vídeo no llega bien, prueba otra vez');
+    if (tipo === 'FALTA' && ++fallos > 6) throw new Error('El GIF no llega bien, prueba otra vez');
     if (tipo === 'OK') fallos = 0;
     desde = parseInt(n);
     prog.value = 0.5 + 0.5 * desde / datos.length;
@@ -582,7 +696,7 @@ async function subirVideo(datos, de, prog) {
     const quedan = Math.round((datos.length - desde) / 1024 / Math.max(kbs, 1));
     ponerEstado(`Enviando... ${Math.round(desde / datos.length * 100)} % · quedan ~${quedan} s`);
   }
-  return postVisor('/api/video/fin', null, {});
+  return postVisor('/api/gif/fin', null, {});
 }
 
 // Subida por WiFi: multipart (campo) o el cuerpo en bruto (campo null, con cabeceras).
@@ -640,10 +754,9 @@ document.querySelectorAll('[data-modo]').forEach(b => b.onclick = () => {
 });
 $('#btnGirar').onclick = () => { giro = (giro + 90) % 360; reencuadrar(); };
 $('#calidad').oninput = e => $('#valCalidad').textContent = e.target.value + ' %';
-$('#modoVideo').onchange = textoVideo;
 $('#btnEnviar').onclick = enviar;
 document.querySelectorAll('[data-orden]').forEach(b => b.onclick = () => {
-  if (b.dataset.orden === 'BORRARTODO' && !confirm('¿Borrar todas las fotos y vídeos del visor?')) return;
+  if (b.dataset.orden === 'BORRARTODO' && !confirm('¿Borrar todas las fotos y GIF del visor?')) return;
   orden(b.dataset.orden).catch(e => ponerEstado(e.message, 'err'));
 });
 $('#pase').onchange = e => orden('PASE ' + e.target.value).catch(() => {});
