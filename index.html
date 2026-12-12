@@ -359,7 +359,8 @@ async function enviarVideo(de, prog, t0) {
   if (limite < 256 * 1024) throw new Error('No queda sitio en el visor: borra fotos o vídeos' + (info.sd ? '' : ', o pon una microSD'));
   const c = document.createElement('canvas'); c.width = VW; c.height = VH;
   const cx = c.getContext('2d');
-  const q = $('#calidad').value / 100;
+  // En fluido, como mucho 75 %: el JPEG pesa menos y la placa lo descomprime antes
+  const q = Math.min($('#calidad').value / 100, VW < W ? 0.75 : 1);
   const fotogramas = [];
   let total = 16;
   for (let i = 0; i < n; i++) {
