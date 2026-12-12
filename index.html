@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Visor de fotos</title>
+<title>Visor de fotos y vídeos</title>
 <style>
   :root { --fondo:#11151c; --panel:#1b222d; --borde:#2c3644; --texto:#e8ecf1; --suave:#9aa6b5; --acento:#d9653b; --ok:#5fcf86; --err:#ff6b6b; }
   * { box-sizing:border-box; }
@@ -37,7 +37,7 @@
 </head>
 <body>
   <h1 id="titulo">Visor de fotos</h1>
-  <p class="sub" id="subtitulo">Envía fotos a tu visor por Bluetooth.</p>
+  <p class="sub" id="subtitulo">Envía fotos a tu visor por Bluetooth (los vídeos, por WiFi).</p>
 
   <div class="tarjeta" id="aviso">
     <b>Este navegador no puede usar Bluetooth.</b><br>
@@ -61,14 +61,14 @@
   </div>
 
   <div class="tarjeta">
-    <div class="etiqueta"><span>Tu nombre (sale en la pantalla con cada foto)</span></div>
+    <div class="etiqueta"><span>Tu nombre (sale en la pantalla con cada foto o vídeo)</span></div>
     <input id="remitente" maxlength="30" placeholder="Por ejemplo, María" class="texto" autocomplete="given-name">
   </div>
 
   <div class="tarjeta">
     <label class="boton principal" style="width:100%">
-      Elegir foto
-      <input type="file" id="archivo" accept="image/*">
+      Elegir foto o vídeo
+      <input type="file" id="archivo" accept="image/*,video/*">
     </label>
     <div class="opciones">
       <button data-modo="rellenar" class="activo">Rellenar</button>
@@ -77,7 +77,8 @@
     </div>
     <canvas id="lienzo" width="800" height="480"></canvas>
     <div class="pista">Pellizca para acercar o alejar · arrastra para mover · doble toque para centrar</div>
-    <label class="etiqueta" style="align-items:center">
+    <div class="pista" id="infoVideo" hidden></div>
+    <label class="etiqueta" style="align-items:center" id="filaHd">
       <span id="txtHd">Alta resolución (1600×960, para hacer zoom en la pantalla; tarda más)</span>
       <input type="checkbox" id="hd" checked style="width:22px;height:22px;accent-color:var(--acento)">
     </label>
@@ -111,7 +112,7 @@
       <button id="btnNombre" class="nav" style="flex:0 0 auto" disabled>Guardar</button></div>
     <div class="fila" style="margin-top:12px">
       <button data-orden="BORRAR" class="nav" disabled>Borrar la actual</button>
-      <button data-orden="BORRARTODO" class="nav" disabled>Borrar todas</button>
+      <button data-orden="BORRARTODO" class="nav" disabled>Borrar todo</button>
     </div>
   </div>
 
@@ -124,7 +125,10 @@ const W = 800, H = 480;
 const $ = s => document.querySelector(s);
 const estado = $('#estado'), lienzo = $('#lienzo'), ctx = lienzo.getContext('2d');
 let dispositivo = null, chControl = null, chDatos = null;
-let info = { actual:0, total:0, libre:0, mtu:0, cap:1024, pase:0, brillo:255 };
+let info = { actual:0, total:0, libre:0, mtu:0, cap:1024, pase:0, brillo:255, sd:0 };
+// imagen: <img> o <video> (esVideo) con el archivo elegido
+let esVideo = false;
+const anchoDe = f => f.videoWidth || f.naturalWidth, altoDe = f => f.videoHeight || f.naturalHeight;
 let imagen = null, modo = 'rellenar', giro = 0, enviando = false, conectado = false;
 
 // Servida por la propia placa (http://visor-xxxx.local) = por WiFi; si no (GitHub Pages) = Bluetooth
@@ -136,6 +140,7 @@ $('#remitente').onchange = e => localStorage.setItem('remitente', e.target.value
 if (MODO_WIFI) {
   $('#subtitulo').textContent = 'Envía fotos a tu visor por WiFi.';
   $('#filaBle').hidden = true; $('#pistaBle').hidden = true;
+  $('#subtitulo').textContent = 'Envía fotos y vídeos a tu visor por WiFi.';
   $('#txtHd').textContent = 'Alta resolución (1600×960, para hacer zoom en la pantalla)';
 } else if (!navigator.bluetooth) {
   $('#aviso').style.display = 'block';
@@ -213,20 +218,21 @@ async function entrarWifi() {
 }
 function leerInfo(txt) {
   const partes = txt.split(' ');
-  const p = partes.slice(1, 13).map(Number);
-  info = { actual:p[0], total:p[1], libre:p[2], mtu:p[3], cap:p[4], pase:p[5], brillo:p[6] };
+  const p = partes.slice(1, 14).map(Number);
+  info = { actual:p[0], total:p[1], libre:p[2], mtu:p[3], cap:p[4], pase:p[5], brillo:p[6], sd:p[12] };
   $('#aleatorio').checked = !!p[7];
   $('#reloj').checked = !!p[8];
   const noche = p[9] + ' ' + p[10];
   $('#noche').value = [...$('#noche').options].some(o => o.value === noche) ? noche : '-1 7';
-  const nombre = partes.slice(13).join(' ');
+  const nombre = partes.slice(14).join(' ');
   if (document.activeElement !== $('#nombreVisor')) $('#nombreVisor').value = nombre;
   if (nombre) $('#titulo').textContent = nombre;
   $('#pase').value = String(info.pase);
   if (![...$('#pase').options].some(o => o.value === String(info.pase))) $('#pase').value = '0';
   $('#brillo').value = info.brillo;
   $('#valBrillo').textContent = Math.round(info.brillo / 2.55) + ' %';
-  if (!enviando) ponerEstado(`Conectado · foto ${info.actual} de ${info.total} · ${info.libre} KB libres`, 'ok');
+  const libre = info.libre >= 10240 ? (info.libre / 1024).toFixed(0) + ' MB' : info.libre + ' KB';
+  if (!enviando) ponerEstado(`Conectado · ${info.actual} de ${info.total} · ${libre} libres${info.sd ? ' (microSD)' : ''}`, 'ok');
 }
 
 // ---------- conexión ----------
@@ -265,14 +271,106 @@ function activar(si) {
 }
 
 // ---------- imagen ----------
+let urlArchivo = null;
 async function cargarArchivo(f) {
-  const url = URL.createObjectURL(f);
-  const img = new Image();
-  img.src = url;
-  await img.decode();  // iOS ya aplica la orientación EXIF y abre HEIC
-  imagen = img; giro = 0;
+  if (urlArchivo) URL.revokeObjectURL(urlArchivo);
+  const url = urlArchivo = URL.createObjectURL(f);
+  if (f.type.startsWith('video/') || /\.(mov|mp4|m4v)$/i.test(f.name)) {
+    imagen = await cargarVideo(url);
+    esVideo = true;
+  } else {
+    const img = new Image();
+    img.src = url;
+    await img.decode();  // iOS ya aplica la orientación EXIF y abre HEIC
+    imagen = img;
+    esVideo = false;
+  }
+  giro = 0;
+  $('#filaHd').hidden = esVideo;
+  $('#infoVideo').hidden = !esVideo;
+  if (esVideo) {
+    const d = imagen.duration;
+    $('#infoVideo').textContent = MODO_WIFI
+      ? `Vídeo de ${Math.round(d)} s · se envían ${d > VIDEO_MAX_S ? 'los primeros ' + VIDEO_MAX_S : 'los'} segundos, sin sonido, a ${VIDEO_FPS} fotogramas por segundo`
+      : 'Los vídeos solo se pueden enviar por WiFi (en la pantalla: mantén pulsado → Ajustes → WiFi)';
+  }
   reencuadrar();
   $('#btnEnviar').disabled = !conectado;
+}
+
+// ---------- vídeo ----------
+// La placa no descodifica H.264/HEVC: aquí se convierte en fotogramas JPEG de 800x480 (MJV)
+const VIDEO_FPS = 8, VIDEO_MAX_S = 30;
+let elVideo = null;
+async function cargarVideo(url) {
+  if (!elVideo) {  // en el DOM (invisible): Safari no da fotogramas de un vídeo suelto
+    elVideo = document.createElement('video');
+    elVideo.muted = true; elVideo.playsInline = true; elVideo.preload = 'auto';
+    elVideo.setAttribute('playsinline', '');
+    elVideo.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+    document.body.appendChild(elVideo);
+  }
+  const v = elVideo;
+  await new Promise((ok, mal) => {
+    v.onloadeddata = ok;
+    v.onerror = () => mal(new Error('el formato no es compatible'));
+    v.src = url;
+    v.load();
+  });
+  try { await v.play(); v.pause(); } catch (e) {}  // algunos iOS no pintan nada hasta reproducir
+  await buscar(v, 0);
+  if (!isFinite(v.duration) || !v.duration) throw new Error('no se sabe cuánto dura');
+  return v;
+}
+function buscar(v, t) {
+  return new Promise(ok => {
+    const fin = () => { v.removeEventListener('seeked', fin); clearTimeout(to); ok(); };
+    const to = setTimeout(fin, 4000);
+    v.addEventListener('seeked', fin);
+    v.currentTime = t;
+  });
+}
+function lienzoAJpeg(c, q) {
+  return new Promise(ok => c.toBlob(b => b.arrayBuffer().then(a => ok(new Uint8Array(a))), 'image/jpeg', q));
+}
+async function enviarVideo(de, prog, t0) {
+  if (!MODO_WIFI) throw new Error('Los vídeos solo se pueden enviar por WiFi: en la pantalla, mantén pulsado → Ajustes → WiFi');
+  const v = imagen;
+  const dur = Math.min(v.duration, VIDEO_MAX_S);
+  const n = Math.max(1, Math.floor(dur * VIDEO_FPS));
+  const limite = Math.min(info.libre * 1024 - 128 * 1024, 256 * 1024 * 1024);
+  if (limite < 256 * 1024) throw new Error('No queda sitio en el visor: borra fotos o vídeos' + (info.sd ? '' : ', o pon una microSD'));
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const cx = c.getContext('2d');
+  const q = $('#calidad').value / 100;
+  const fotogramas = [];
+  let total = 16;
+  for (let i = 0; i < n; i++) {
+    await buscar(v, i / VIDEO_FPS);
+    dibujar(cx, 1);
+    const j = await lienzoAJpeg(c, q);
+    if (total + 4 + j.length > limite) break;  // no cabe más: se corta aquí
+    fotogramas.push(j); total += 4 + j.length;
+    prog.value = (i + 1) / n * 0.5;
+    ponerEstado(`Preparando el vídeo... ${Math.round((i + 1) / n * 100)} %`);
+  }
+  await buscar(v, 0); dibujar();
+  if (fotogramas.length < 2) throw new Error('No hay sitio en el visor para este vídeo');
+  const recortado = fotogramas.length < n;
+  // Cabecera MJV1 + [tamaño][JPEG] por fotograma
+  const datos = new Uint8Array(total), dv = new DataView(datos.buffer);
+  datos.set([77, 74, 86, 49], 0);  // "MJV1"
+  dv.setUint16(4, W, true); dv.setUint16(6, H, true);
+  dv.setUint16(8, Math.round(1000 / VIDEO_FPS), true); dv.setUint16(10, 0, true);
+  dv.setUint32(12, fotogramas.length, true);
+  let o = 16;
+  for (const f of fotogramas) { dv.setUint32(o, f.length, true); datos.set(f, o + 4); o += 4 + f.length; }
+  const url = '/api/video?c=' + encodeURIComponent(codigo) + '&de=' + encodeURIComponent(de) + '&tam=' + total;
+  const r = await subir(url, 'video', datos, 'application/octet-stream', 'video.mjv', prog, 0.5);
+  if (!r.startsWith('OK')) throw new Error(textoError(r));
+  const s = ((performance.now() - t0) / 1000).toFixed(0);
+  ponerEstado(`Vídeo enviado (${(total / 1048576).toFixed(1)} MB, ${(fotogramas.length / VIDEO_FPS).toFixed(0)} s${recortado ? ', recortado por falta de sitio' : ''}) en ${s} s`, 'ok');
+  setTimeout(() => orden('INFO').catch(() => {}), 300);
 }
 // Pinta el encuadre en el contexto c a k veces la resolución de la pantalla (k = 2: HD)
 function dibujar(c = ctx, k = 1) {
@@ -280,15 +378,15 @@ function dibujar(c = ctx, k = 1) {
   c.fillStyle = '#000'; c.fillRect(0, 0, W, H);
   if (!imagen) return;
   const girada = giro % 180 !== 0;
-  const iw = girada ? imagen.naturalHeight : imagen.naturalWidth;
-  const ih = girada ? imagen.naturalWidth : imagen.naturalHeight;
+  const iw = girada ? altoDe(imagen) : anchoDe(imagen);
+  const ih = girada ? anchoDe(imagen) : altoDe(imagen);
   const base = modo === 'rellenar' ? Math.max(W / iw, H / ih) : Math.min(W / iw, H / ih);
   const esc = base * zoom;
   c.save();
   c.translate(W / 2 + desX, H / 2 + desY);
   c.rotate(giro * Math.PI / 180);
   c.imageSmoothingQuality = 'high';
-  const dw = imagen.naturalWidth * esc, dh = imagen.naturalHeight * esc;
+  const dw = anchoDe(imagen) * esc, dh = altoDe(imagen) * esc;
   c.drawImage(imagen, -dw / 2, -dh / 2, dw, dh);
   c.restore();
 }
@@ -381,13 +479,15 @@ async function enviar() {
   enviando = true; $('#btnEnviar').disabled = true;
   const prog = $('#progreso'); prog.hidden = false; prog.value = 0;
   try {
+    if (esVideo) { await enviarVideo($('#remitente').value.trim().slice(0, 30), prog, performance.now()); return; }
     let q = $('#calidad').value / 100, jpeg = await aJpeg(q);
     while (jpeg.length > info.cap * 1024 && q > 0.4) { q -= 0.1; jpeg = await aJpeg(q); }
     if (jpeg.length > info.cap * 1024) throw new Error('La imagen es demasiado grande');
     const de = $('#remitente').value.trim().slice(0, 30);
     const t0 = performance.now();
     if (MODO_WIFI) {
-      const r = await subirWifi(jpeg, de, prog);
+      const r = await subir('/api/foto?c=' + encodeURIComponent(codigo) + '&de=' + encodeURIComponent(de),
+                            'foto', jpeg, 'image/jpeg', 'foto.jpg', prog, 0);
       if (!r.startsWith('OK')) throw new Error(textoError(r));
       ponerEstado(`Enviada (${Math.round(jpeg.length / 1024)} KB en ${((performance.now() - t0) / 1000).toFixed(1)} s)`, 'ok');
       setTimeout(() => orden('INFO').catch(() => {}), 200);
@@ -423,18 +523,26 @@ async function enviar() {
 function textoError(r) {
   return { 'ERR CRC': 'La foto llegó dañada, prueba otra vez', 'ERR JPEG': 'El visor no pudo abrir la foto',
            'ERR TAM': 'La foto es demasiado grande', 'ERR OCUPADO': 'El visor está recibiendo otra foto, espera un momento',
-           'ERR CODIGO': 'Código de acceso incorrecto', 'DESCONECTADO': 'Se perdió la conexión' }[r] || r;
+           'ERR CODIGO': 'Código de acceso incorrecto', 'DESCONECTADO': 'Se perdió la conexión',
+           'ERR ESPACIO': 'No hay sitio en el visor para este vídeo', 'ERR VIDEO': 'El vídeo no llegó bien, prueba otra vez',
+           'ERR GUARDAR': 'El visor no pudo guardar el vídeo' }[r] || r;
 }
-function subirWifi(jpeg, de, prog) {
+// Subida por WiFi (multipart). La barra de progreso va de 'desde' a 1.
+function subir(url, campo, datos, tipo, nombre, prog, desde) {
   return new Promise((ok, mal) => {
     const fd = new FormData();
-    fd.append('foto', new Blob([jpeg], { type: 'image/jpeg' }), 'foto.jpg');
+    fd.append(campo, new Blob([datos], { type: tipo }), nombre);
     const x = new XMLHttpRequest();
-    x.open('POST', '/api/foto?c=' + encodeURIComponent(codigo) + '&de=' + encodeURIComponent(de));
-    x.upload.onprogress = e => { if (e.lengthComputable) { prog.value = e.loaded / e.total; ponerEstado(`Enviando... ${Math.round(prog.value * 100)} %`); } };
+    x.open('POST', url);
+    x.upload.onprogress = e => {
+      if (!e.lengthComputable) return;
+      prog.value = desde + (1 - desde) * e.loaded / e.total;
+      ponerEstado(`Enviando... ${Math.round(e.loaded / e.total * 100)} %`);
+    };
     x.onload = () => ok(x.responseText);
     x.onerror = () => mal(new Error('Se perdió la conexión con el visor'));
-    x.timeout = 60000; x.ontimeout = () => mal(new Error('El visor no responde'));
+    x.timeout = Math.max(60000, datos.length / 50);  // ~50 KB/s como mínimo
+    x.ontimeout = () => mal(new Error('El visor no responde'));
     x.send(fd);
   });
 }
@@ -457,7 +565,7 @@ async function enviarDesde(jpeg, desde, trozo, prog) {
 // ---------- eventos ----------
 $('#btnConectar').onclick = conectar;
 $('#btnDesconectar').onclick = () => dispositivo?.gatt.disconnect();
-$('#archivo').onchange = e => e.target.files[0] && cargarArchivo(e.target.files[0]).catch(err => ponerEstado('No se pudo abrir la foto: ' + err.message, 'err'));
+$('#archivo').onchange = e => e.target.files[0] && cargarArchivo(e.target.files[0]).catch(err => ponerEstado('No se pudo abrir el archivo: ' + err.message, 'err'));
 document.querySelectorAll('[data-modo]').forEach(b => b.onclick = () => {
   modo = b.dataset.modo;
   document.querySelectorAll('[data-modo]').forEach(x => x.classList.toggle('activo', x === b));
@@ -467,7 +575,7 @@ $('#btnGirar').onclick = () => { giro = (giro + 90) % 360; reencuadrar(); };
 $('#calidad').oninput = e => $('#valCalidad').textContent = e.target.value + ' %';
 $('#btnEnviar').onclick = enviar;
 document.querySelectorAll('[data-orden]').forEach(b => b.onclick = () => {
-  if (b.dataset.orden === 'BORRARTODO' && !confirm('¿Borrar todas las fotos de la pantalla?')) return;
+  if (b.dataset.orden === 'BORRARTODO' && !confirm('¿Borrar todas las fotos y vídeos del visor?')) return;
   orden(b.dataset.orden).catch(e => ponerEstado(e.message, 'err'));
 });
 $('#pase').onchange = e => orden('PASE ' + e.target.value).catch(() => {});
