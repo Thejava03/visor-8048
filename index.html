@@ -365,8 +365,8 @@ async function enviarVideo(de, prog, t0) {
   dv.setUint32(12, fotogramas.length, true);
   let o = 16;
   for (const f of fotogramas) { dv.setUint32(o, f.length, true); datos.set(f, o + 4); o += 4 + f.length; }
-  const url = '/api/video?c=' + encodeURIComponent(codigo) + '&de=' + encodeURIComponent(de) + '&tam=' + total;
-  const r = await subir(url, 'video', datos, 'application/octet-stream', 'video.mjv', prog, 0.5);
+  const r = await subir('/api/video', null, datos, 'application/octet-stream', '', prog, 0.5,
+                        { 'X-Codigo': codigo, 'X-Tam': String(total), 'X-De': encodeURIComponent(de) });
   if (!r.startsWith('OK')) throw new Error(textoError(r));
   const s = ((performance.now() - t0) / 1000).toFixed(0);
   ponerEstado(`Vídeo enviado (${(total / 1048576).toFixed(1)} MB, ${(fotogramas.length / VIDEO_FPS).toFixed(0)} s${recortado ? ', recortado por falta de sitio' : ''}) en ${s} s`, 'ok');
@@ -527,13 +527,16 @@ function textoError(r) {
            'ERR ESPACIO': 'No hay sitio en el visor para este vídeo', 'ERR VIDEO': 'El vídeo no llegó bien, prueba otra vez',
            'ERR GUARDAR': 'El visor no pudo guardar el vídeo' }[r] || r;
 }
-// Subida por WiFi (multipart). La barra de progreso va de 'desde' a 1.
-function subir(url, campo, datos, tipo, nombre, prog, desde) {
+// Subida por WiFi: multipart (campo) o el cuerpo en bruto (campo null, con cabeceras).
+// La barra de progreso va de 'desde' a 1.
+function subir(url, campo, datos, tipo, nombre, prog, desde, cabeceras = {}) {
   return new Promise((ok, mal) => {
-    const fd = new FormData();
-    fd.append(campo, new Blob([datos], { type: tipo }), nombre);
+    let cuerpo = new Blob([datos], { type: tipo });
+    if (campo) { cuerpo = new FormData(); cuerpo.append(campo, new Blob([datos], { type: tipo }), nombre); }
     const x = new XMLHttpRequest();
     x.open('POST', url);
+    for (const k in cabeceras) x.setRequestHeader(k, cabeceras[k]);
+    if (!campo) x.setRequestHeader('Content-Type', tipo);
     x.upload.onprogress = e => {
       if (!e.lengthComputable) return;
       prog.value = desde + (1 - desde) * e.loaded / e.total;
@@ -543,7 +546,7 @@ function subir(url, campo, datos, tipo, nombre, prog, desde) {
     x.onerror = () => mal(new Error('Se perdió la conexión con el visor'));
     x.timeout = Math.max(60000, datos.length / 50);  // ~50 KB/s como mínimo
     x.ontimeout = () => mal(new Error('El visor no responde'));
-    x.send(fd);
+    x.send(cuerpo);
   });
 }
 async function enviarDesde(jpeg, desde, trozo, prog) {
