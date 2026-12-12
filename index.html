@@ -366,8 +366,7 @@ async function enviarVideo(de, prog, t0) {
   dv.setUint32(12, fotogramas.length, true);
   let o = 16;
   for (const f of fotogramas) { dv.setUint32(o, f.length, true); datos.set(f, o + 4); o += 4 + f.length; }
-  const r = await subir('/api/video', null, datos, 'application/octet-stream', '', prog, 0.5,
-                        { 'X-Codigo': codigo, 'X-Tam': String(total), 'X-De': encodeURIComponent(de) });
+  const r = await subirVideo(datos, de, prog);
   if (!r.startsWith('OK')) throw new Error(textoError(r));
   const s = ((performance.now() - t0) / 1000).toFixed(0);
   ponerEstado(`Vídeo enviado (${(total / 1048576).toFixed(1)} MB, ${(fotogramas.length / VIDEO_FPS).toFixed(0)} s${recortado ? ', recortado por falta de sitio' : ''}) en ${s} s`, 'ok');
@@ -526,8 +525,49 @@ function textoError(r) {
            'ERR TAM': 'La foto es demasiado grande', 'ERR OCUPADO': 'El visor está recibiendo otra foto, espera un momento',
            'ERR CODIGO': 'Código de acceso incorrecto', 'DESCONECTADO': 'Se perdió la conexión',
            'ERR ESPACIO': 'No hay sitio en el visor para este vídeo', 'ERR VIDEO': 'El vídeo no llegó bien, prueba otra vez',
-           'ERR GUARDAR': 'El visor no pudo guardar el vídeo' }[r] || r;
+           'ERR GUARDAR': 'El visor no pudo guardar el vídeo',
+           'ERR SIN_INI': 'El visor canceló el envío (tardó demasiado), prueba otra vez' }[r] || r;
 }
+// Vídeo en trozos de 256 KB: cada uno se confirma cuando ya está escrito, y si falla se repite
+// desde donde diga el visor. Así un corte no obliga a empezar de cero.
+async function postVisor(url, cuerpo, cab) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 60000);
+  try {
+    const r = await fetch(url, { method: 'POST', body: cuerpo, signal: c.signal,
+      headers: { 'X-Codigo': codigo, 'Content-Type': 'application/octet-stream', ...cab } });
+    if (r.status === 401) throw new Error('Código de acceso incorrecto');
+    return await r.text();
+  } finally { clearTimeout(t); }
+}
+async function subirVideo(datos, de, prog) {
+  const TROZO = 256 * 1024;
+  const ini = await postVisor('/api/video/ini', null, { 'X-Tam': String(datos.length), 'X-De': encodeURIComponent(de) });
+  if (ini !== 'OK') return ini;
+  let desde = 0, fallos = 0;
+  const t0 = performance.now();
+  while (desde < datos.length) {
+    let r;
+    try {
+      r = await postVisor('/api/video/parte', datos.subarray(desde, desde + TROZO), { 'X-Desde': String(desde) });
+    } catch (e) {
+      if (++fallos > 6) throw new Error('Se perdió la conexión con el visor');
+      ponerEstado('Conexión perdida, reintentando...');
+      await new Promise(ok => setTimeout(ok, 1500));
+      continue;
+    }
+    const [tipo, n] = r.split(' ');
+    if (tipo !== 'OK' && tipo !== 'FALTA') return r;
+    if (tipo === 'FALTA' && ++fallos > 6) throw new Error('El vídeo no llega bien, prueba otra vez');
+    if (tipo === 'OK') fallos = 0;
+    desde = parseInt(n);
+    prog.value = 0.5 + 0.5 * desde / datos.length;
+    const kbs = desde / 1024 / ((performance.now() - t0) / 1000);
+    const quedan = Math.round((datos.length - desde) / 1024 / Math.max(kbs, 1));
+    ponerEstado(`Enviando... ${Math.round(desde / datos.length * 100)} % · quedan ~${quedan} s`);
+  }
+  return postVisor('/api/video/fin', null, {});
+}
+
 // Subida por WiFi: multipart (campo) o el cuerpo en bruto (campo null, con cabeceras).
 // La barra de progreso va de 'desde' a 1.
 function subir(url, campo, datos, tipo, nombre, prog, desde, cabeceras = {}) {
