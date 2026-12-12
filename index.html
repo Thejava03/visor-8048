@@ -77,6 +77,13 @@
     </div>
     <canvas id="lienzo" width="800" height="480"></canvas>
     <div class="pista">Pellizca para acercar o alejar · arrastra para mover · doble toque para centrar</div>
+    <div id="filaModoVideo" hidden>
+      <div class="etiqueta"><span>Calidad del vídeo</span></div>
+      <select id="modoVideo">
+        <option value="fluido">Fluido (400×240 ampliado, 15 fotogramas/s)</option>
+        <option value="nitido">Nítido (800×480, 3-8 fotogramas/s)</option>
+      </select>
+    </div>
     <div class="pista" id="infoVideo" hidden></div>
     <label class="etiqueta" style="align-items:center" id="filaHd">
       <span id="txtHd">Alta resolución (1600×960, para hacer zoom en la pantalla; tarda más)</span>
@@ -288,20 +295,28 @@ async function cargarArchivo(f) {
   giro = 0;
   $('#filaHd').hidden = esVideo;
   $('#infoVideo').hidden = !esVideo;
+  $('#filaModoVideo').hidden = !esVideo || !MODO_WIFI;
+  textoVideo();
+  reencuadrar();
+  $('#btnEnviar').disabled = !conectado;
+}
+function textoVideo() {
   if (esVideo) {
+    const VIDEO_FPS = modoVideo().fps;
     const d = imagen.duration;
     $('#infoVideo').textContent = MODO_WIFI
       ? `Vídeo de ${Math.round(d)} s · se envían ${d > VIDEO_MAX_S ? 'los primeros ' + VIDEO_MAX_S : 'los'} segundos, sin sonido, a ${VIDEO_FPS} fotogramas por segundo` +
-        (info.sd ? '' : ' · sin microSD tarda ~1 min por cada 5 s de vídeo')
+        (info.sd ? '' : ' · sin microSD, el envío tarda ~1 min por cada 4 MB')
       : 'Los vídeos solo se pueden enviar por WiFi (en la pantalla: mantén pulsado → Ajustes → WiFi)';
   }
-  reencuadrar();
-  $('#btnEnviar').disabled = !conectado;
 }
 
 // ---------- vídeo ----------
 // La placa no descodifica H.264/HEVC: aquí se convierte en fotogramas JPEG de 800x480 (MJV)
-const VIDEO_FPS = 8, VIDEO_MAX_S = 30;
+// fluido: 400x240 que la placa amplía al doble (descomprime 4 veces menos); nítido: 800x480
+const VIDEO_MAX_S = 30;
+const MODOS_VIDEO = { fluido: { w: 400, h: 240, fps: 15 }, nitido: { w: 800, h: 480, fps: 8 } };
+const modoVideo = () => MODOS_VIDEO[$('#modoVideo').value] || MODOS_VIDEO.fluido;
 let elVideo = null;
 async function cargarVideo(url) {
   if (!elVideo) {  // en el DOM (invisible): Safari no da fotogramas de un vídeo suelto
@@ -337,18 +352,19 @@ function lienzoAJpeg(c, q) {
 async function enviarVideo(de, prog, t0) {
   if (!MODO_WIFI) throw new Error('Los vídeos solo se pueden enviar por WiFi: en la pantalla, mantén pulsado → Ajustes → WiFi');
   const v = imagen;
+  const { w: VW, h: VH, fps: VIDEO_FPS } = modoVideo();
   const dur = Math.min(v.duration, VIDEO_MAX_S);
   const n = Math.max(1, Math.floor(dur * VIDEO_FPS));
   const limite = Math.min(info.libre * 1024 - 128 * 1024, 256 * 1024 * 1024);
   if (limite < 256 * 1024) throw new Error('No queda sitio en el visor: borra fotos o vídeos' + (info.sd ? '' : ', o pon una microSD'));
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const c = document.createElement('canvas'); c.width = VW; c.height = VH;
   const cx = c.getContext('2d');
   const q = $('#calidad').value / 100;
   const fotogramas = [];
   let total = 16;
   for (let i = 0; i < n; i++) {
     await buscar(v, i / VIDEO_FPS);
-    dibujar(cx, 1);
+    dibujar(cx, VW / W);
     const j = await lienzoAJpeg(c, q);
     if (total + 4 + j.length > limite) break;  // no cabe más: se corta aquí
     fotogramas.push(j); total += 4 + j.length;
@@ -361,7 +377,7 @@ async function enviarVideo(de, prog, t0) {
   // Cabecera MJV1 + [tamaño][JPEG] por fotograma
   const datos = new Uint8Array(total), dv = new DataView(datos.buffer);
   datos.set([77, 74, 86, 49], 0);  // "MJV1"
-  dv.setUint16(4, W, true); dv.setUint16(6, H, true);
+  dv.setUint16(4, VW, true); dv.setUint16(6, VH, true);
   dv.setUint16(8, Math.round(1000 / VIDEO_FPS), true); dv.setUint16(10, 0, true);
   dv.setUint32(12, fotogramas.length, true);
   let o = 16;
@@ -623,6 +639,7 @@ document.querySelectorAll('[data-modo]').forEach(b => b.onclick = () => {
 });
 $('#btnGirar').onclick = () => { giro = (giro + 90) % 360; reencuadrar(); };
 $('#calidad').oninput = e => $('#valCalidad').textContent = e.target.value + ' %';
+$('#modoVideo').onchange = textoVideo;
 $('#btnEnviar').onclick = enviar;
 document.querySelectorAll('[data-orden]').forEach(b => b.onclick = () => {
   if (b.dataset.orden === 'BORRARTODO' && !confirm('¿Borrar todas las fotos y vídeos del visor?')) return;
