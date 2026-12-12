@@ -332,11 +332,18 @@ async function cargarVideo(url) {
   if (!isFinite(v.duration) || !v.duration) throw new Error('no se sabe cuánto dura');
   return v;
 }
+// Salta al instante t y espera a que ese fotograma esté pintado de verdad: en iOS 'seeked'
+// llega a veces antes y se capturaba el anterior (fotogramas repetidos)
 function buscar(v, t) {
   return new Promise(ok => {
-    const fin = () => { v.removeEventListener('seeked', fin); clearTimeout(to); ok(); };
+    let hecho = false;
+    const fin = () => { if (hecho) return; hecho = true; v.removeEventListener('seeked', alSaltar); clearTimeout(to); ok(); };
+    const alSaltar = () => {
+      if (v.requestVideoFrameCallback) { v.requestVideoFrameCallback(() => fin()); setTimeout(fin, 250); }
+      else fin();
+    };
     const to = setTimeout(fin, 4000);
-    v.addEventListener('seeked', fin);
+    v.addEventListener('seeked', alSaltar);
     v.currentTime = t;
   });
 }
@@ -449,6 +456,14 @@ async function videoAGif(v, limite, prog) {
   // Tramado ordenado 4x4: fijo en cada posición, así lo que no se mueve no cambia entre fotogramas
   const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(b => (b - 7.5) * 0.9);
 
+  // Un píxel que cambia menos que esto se deja como estaba (el grano de la cámara cambia
+  // todos los píxeles en cada fotograma: así el GIF pesa mucho menos y la placa pinta menos)
+  const UMBRAL = 9 * 13 * 13;
+  const distancia = (a, b) => {
+    const dr = pal[a * 3] - pal[b * 3], dg = pal[a * 3 + 1] - pal[b * 3 + 1], db = pal[a * 3 + 2] - pal[b * 3 + 2];
+    return dr * dr * 3 + dg * dg * 4 + db * db * 2;
+  };
+
   // 2) Fotogramas: solo el rectángulo que cambia, con lo que no cambia transparente
   const N = GIF_W * GIF_H, prev = new Uint8Array(N), act = new Uint8Array(N);
   const fotogramas = [];
@@ -463,8 +478,10 @@ async function videoAGif(v, limite, prog) {
     let x0 = 0, y0 = 0, x1 = GIF_W - 1, y1 = GIF_H - 1, transp = false;
     if (f > 0) {
       x0 = GIF_W; y0 = GIF_H; x1 = -1; y1 = -1;
-      for (let y = 0, i = 0; y < GIF_H; y++) for (let x = 0; x < GIF_W; x++, i++)
+      for (let y = 0, i = 0; y < GIF_H; y++) for (let x = 0; x < GIF_W; x++, i++) {
+        if (act[i] !== prev[i] && distancia(act[i], prev[i]) < UMBRAL) act[i] = prev[i];  // casi igual: no cambia
         if (act[i] !== prev[i]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
       if (x1 < 0) { fotogramas[fotogramas.length - 1].cs += 100 / GIF_FPS; continue; }  // nada cambia: dura más el anterior
       transp = true;
     }
