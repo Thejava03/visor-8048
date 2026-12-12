@@ -291,7 +291,8 @@ async function cargarArchivo(f) {
   if (esVideo) {
     const d = imagen.duration;
     $('#infoVideo').textContent = MODO_WIFI
-      ? `Vídeo de ${Math.round(d)} s · se envían ${d > VIDEO_MAX_S ? 'los primeros ' + VIDEO_MAX_S : 'los'} segundos, sin sonido, a ${VIDEO_FPS} fotogramas por segundo`
+      ? `Vídeo de ${Math.round(d)} s · se envían ${d > VIDEO_MAX_S ? 'los primeros ' + VIDEO_MAX_S : 'los'} segundos, sin sonido, a ${VIDEO_FPS} fotogramas por segundo` +
+        (info.sd ? '' : ' · sin microSD tarda ~1 min por cada 5 s de vídeo')
       : 'Los vídeos solo se pueden enviar por WiFi (en la pantalla: mantén pulsado → Ajustes → WiFi)';
   }
   reencuadrar();
@@ -542,10 +543,16 @@ function subir(url, campo, datos, tipo, nombre, prog, desde, cabeceras = {}) {
       prog.value = desde + (1 - desde) * e.loaded / e.total;
       ponerEstado(`Enviando... ${Math.round(e.loaded / e.total * 100)} %`);
     };
-    x.onload = () => ok(x.responseText);
-    x.onerror = () => mal(new Error('Se perdió la conexión con el visor'));
-    x.timeout = Math.max(60000, datos.length / 50);  // ~50 KB/s como mínimo
-    x.ontimeout = () => mal(new Error('El visor no responde'));
+    // Sin límite total (la flash interna escribe a ~50-80 KB/s): se corta solo si se atasca
+    let tAvance = performance.now();
+    x.upload.addEventListener('progress', () => tAvance = performance.now());
+    const vigia = setInterval(() => {
+      if (performance.now() - tAvance > 45000) { x.abort(); fin(); mal(new Error('El visor no responde')); }
+    }, 2000);
+    const fin = () => clearInterval(vigia);
+    x.onload = () => { fin(); ok(x.responseText); };
+    x.onerror = () => { fin(); mal(new Error('Se perdió la conexión con el visor')); };
+    x.onabort = fin;
     x.send(cuerpo);
   });
 }
